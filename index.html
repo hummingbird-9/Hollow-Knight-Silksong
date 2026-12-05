@@ -131,7 +131,7 @@ function safeAssetUrl(filename) {
 
 async function extractArchiveToCache(archiveHandle) {
   loadingText.textContent = "OPENING DISK-BACKED ARCHIVE...";
-  const { ZipReader, BlobReader, BlobWriter } = await import(ZIP_READER_URL);
+  const { ZipReader, BlobReader } = await import(ZIP_READER_URL);
   const archiveFile = await archiveHandle.getFile();
   const zipReader = new ZipReader(new BlobReader(archiveFile), { useWebWorkers: false });
   const cache = await caches.open(CACHE_NAME);
@@ -147,9 +147,19 @@ async function extractArchiveToCache(archiveHandle) {
       const assetUrl = safeAssetUrl(entry.filename);
       loadingText.textContent = "EXTRACTING ASSETS... (" + completed + "/" + total + ")";
 
-      // Keep extraction serial: at most one decompressed asset Blob is live.
-      const blob = await entry.getData(new BlobWriter("application/octet-stream"));
-      await cache.put(new Request(assetUrl), new Response(blob));
+      // Pipe decompressed bytes directly into Cache API storage. This avoids
+      // materializing a second full-size Blob for each bundle in JS memory.
+      const transfer = new TransformStream();
+      const cacheWrite = cache.put(
+        new Request(assetUrl),
+        new Response(transfer.readable, {
+          headers: { "Content-Type": "application/octet-stream" }
+        })
+      );
+      await Promise.all([
+        entry.getData(transfer.writable),
+        cacheWrite
+      ]);
       completed++;
 
       if ((completed % 4) === 0) {
