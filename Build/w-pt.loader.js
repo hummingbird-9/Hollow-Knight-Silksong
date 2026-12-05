@@ -69,7 +69,7 @@ function createUnityInstance(t, n, l) {
     e(n, "productVersion", "1.0"),
     n)
         b[o] = n[o];
-    b.streamingAssetsUrl = new URL("StreamingAssets",document.querySelector('base').href).href;
+    b.streamingAssetsUrl = new URL(b.streamingAssetsUrl,document.querySelector('base').href).href;
     var a = b.disabledCanvasEvents.slice();
     function i(e) {
         e.preventDefault()
@@ -288,7 +288,7 @@ function createUnityInstance(t, n, l) {
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit || 0, 50),
     b.readBodyWithProgress = function(a, i, s) {
         var e = a.body ? a.body.getReader() : void 0
-          , l = void 0 !== a.headers.get("Content-Length")
+          , l = null !== a.headers.get("Content-Length")
           , c = function(e, t) {
             if (!t)
                 return 0;
