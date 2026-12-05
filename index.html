@@ -321,7 +321,27 @@ async function prepareAssets() {
       createUnityInstance(canvas, config, progress => {
         progressBarFull.style.width = (progress * 100) + "%";
         loadingText.textContent = "Starting game... " + Math.floor(progress * 100) + "%";
-      }).then(() => {
+      }).then(unityInstance => {
+        // Expose Unity's built-in player metrics for targeted low-memory
+        // testing. This is opt-in and does not run a background polling timer.
+        window.getSilksongMemoryStats = () => {
+          try {
+            const metrics = unityInstance.GetMetricsInfo();
+            const toMiB = bytes => Math.round((bytes / 1048576) * 10) / 10;
+            return {
+              wasmHeapTotalMiB: toMiB(metrics.totalWASMHeapSize),
+              wasmHeapUsedMiB: toMiB(metrics.usedWASMHeapSize),
+              jsHeapTotalMiB: toMiB(metrics.totalJSHeapSize),
+              jsHeapUsedMiB: toMiB(metrics.usedJSHeapSize),
+              fps: metrics.fps,
+              movingAverageFps: metrics.movingAverageFps
+            };
+          } catch (error) {
+            console.warn("Unity memory metrics are unavailable:", error);
+            return null;
+          }
+        };
+        console.info("Unity memory diagnostics ready: run getSilksongMemoryStats() in the console.");
         loadingBar.remove();
         loadingText.remove();
       }).catch(error => {
