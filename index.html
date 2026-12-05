@@ -33,6 +33,83 @@ const ZIP_EXPECTED_BYTES = 2083139638;
 const ZIP_READER_URL = "https://unpkg.com/@zip.js/zip.js@2.7.57/index.min.js";
 
 const originalFetch = window.fetch.bind(window);
+
+// Addressables bundles can be large. Read their response bodies one at a time so
+// multiple downloads do not keep several complete bundle buffers alive together.
+const MAX_CONCURRENT_ADDRESSABLE_BUNDLES = 1;
+let activeAddressableBundles = 0;
+const addressableBundleWaiters = [];
+
+async function acquireAddressableBundleSlot() {
+  if (activeAddressableBundles < MAX_CONCURRENT_ADDRESSABLE_BUNDLES) {
+    activeAddressableBundles++;
+    return;
+  }
+  await new Promise(resolve => addressableBundleWaiters.push(resolve));
+}
+
+function releaseAddressableBundleSlot() {
+  const next = addressableBundleWaiters.shift();
+  if (next) next();
+  else activeAddressableBundles = Math.max(0, activeAddressableBundles - 1);
+}
+
+function holdAddressableBundleSlot(response) {
+  if (!response || !response.body) {
+    releaseAddressableBundleSlot();
+    return response;
+  }
+
+  let reader;
+  try {
+    reader = response.body.getReader();
+  } catch (error) {
+    releaseAddressableBundleSlot();
+    throw error;
+  }
+
+  let released = false;
+  const releaseOnce = () => {
+    if (released) return;
+    released = true;
+    try { reader.releaseLock(); } catch (_) {}
+    releaseAddressableBundleSlot();
+  };
+
+  const body = new ReadableStream({
+    async pull(controller) {
+      try {
+        const result = await reader.read();
+        if (result.done) {
+          controller.close();
+          releaseOnce();
+        } else {
+          controller.enqueue(result.value);
+        }
+      } catch (error) {
+        controller.error(error);
+        releaseOnce();
+      }
+    },
+    async cancel(reason) {
+      try { await reader.cancel(reason); }
+      finally { releaseOnce(); }
+    }
+  });
+
+  try {
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers
+    });
+  } catch (error) {
+    try { reader.cancel(error); } catch (_) {}
+    releaseOnce();
+    throw error;
+  }
+}
+
 window.fetch = async function(resource, options) {
   const requestObject = resource instanceof Request ? resource : null;
   const method = (options && options.method) || (requestObject && requestObject.method) || "GET";
@@ -43,37 +120,61 @@ window.fetch = async function(resource, options) {
     return originalFetch(resource, options);
   }
 
-  try {
-    const requestUrl = new URL(requestObject ? requestObject.url : resource, location.href);
-    const streamingMarker = "/StreamingAssets/";
-    const streamingIndex = requestUrl.pathname.indexOf(streamingMarker);
+  const requestUrl = new URL(requestObject ? requestObject.url : resource, location.href);
+  const streamingMarker = "/StreamingAssets/";
+  const streamingIndex = requestUrl.pathname.indexOf(streamingMarker);
 
-    // Game data, the framework, and the WASM executable do not live in this
-    // asset cache. Bypass Cache API entirely for those requests.
-    if (streamingIndex === -1) return originalFetch(resource, options);
+  // Game data, the framework, and the WASM executable do not live in this
+  // asset cache. Bypass Cache API entirely for those requests.
+  if (streamingIndex === -1) return originalFetch(resource, options);
 
-    const cache = await caches.open(CACHE_NAME);
-    let cached = await cache.match(requestUrl.href);
-
-    // The extraction cache uses the deployed page origin, while the Unity
-    // loader may request assets from the raw-GitHub <base> URL. Try both exact
-    // keys instead of enumerating every cache key on low-memory devices.
-    if (!cached) {
-      const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-      const deployedAssetUrl = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
-      cached = await cache.match(deployedAssetUrl);
-    }
-    if (!cached) {
-      const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-      const sourceAssetUrl = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
-      cached = await cache.match(sourceAssetUrl);
-    }
-
-    if (cached) return cached;
-  } catch (error) {
-    console.warn("Asset cache lookup failed; using network:", error);
+  const isAddressableBundle = requestUrl.pathname.endsWith(".bundle");
+  let bundleSlotHeld = false;
+  if (isAddressableBundle) {
+    await acquireAddressableBundleSlot();
+    bundleSlotHeld = true;
   }
-  return originalFetch(resource, options);
+
+  try {
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      let cached = await cache.match(requestUrl.href);
+
+      // Retain exact-address fallbacks for builds whose base URL differs from
+      // the page URL. The normal path is now same-origin and hits the first key.
+      if (!cached) {
+        const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
+        const deployedAssetUrl = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
+        cached = await cache.match(deployedAssetUrl);
+      }
+      if (!cached) {
+        const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
+        const sourceAssetUrl = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
+        cached = await cache.match(sourceAssetUrl);
+      }
+
+      if (cached) {
+        if (bundleSlotHeld) {
+          const response = holdAddressableBundleSlot(cached);
+          bundleSlotHeld = false;
+          return response;
+        }
+        return cached;
+      }
+    } catch (error) {
+      console.warn("Asset cache lookup failed; using network:", error);
+    }
+
+    const response = await originalFetch(resource, options);
+    if (bundleSlotHeld) {
+      const streamedResponse = holdAddressableBundleSlot(response);
+      bundleSlotHeld = false;
+      return streamedResponse;
+    }
+    return response;
+  } finally {
+    if (bundleSlotHeld) releaseAddressableBundleSlot();
+  }
 };
 
 async function cleanupOldCaches() {
@@ -217,11 +318,17 @@ async function extractArchiveToCache(archiveHandle) {
           controller.enqueue(chunk);
         }
       });
+      // Tell Unity the exact uncompressed size. Without Content-Length its
+      // WebGL loader collects every chunk and allocates a second full-size
+      // buffer to join them, causing avoidable bundle-sized memory spikes.
+      const headers = { "Content-Type": "application/octet-stream" };
+      const uncompressedSize = Number(entry.uncompressedSize);
+      if (Number.isSafeInteger(uncompressedSize) && uncompressedSize > 0) {
+        headers["Content-Length"] = String(uncompressedSize);
+      }
       const cacheWrite = cache.put(
         new Request(assetUrl),
-        new Response(transfer.readable, {
-          headers: { "Content-Type": "application/octet-stream" }
-        })
+        new Response(transfer.readable, { headers })
       );
       await Promise.all([
         entry.getData(transfer.writable),
@@ -256,7 +363,9 @@ async function prepareAssets() {
   }
 
   // A partial extraction must never be mistaken for a complete cache.
-  for (const request of await cache.keys()) await cache.delete(request);
+  // Delete the cache as a unit instead of materializing every cached Request
+  // into a large JS array on low-memory devices.
+  await caches.delete(CACHE_NAME);
 
   const archiveHandle = await downloadArchiveToOPFS();
   try {
@@ -316,7 +425,7 @@ async function prepareAssets() {
 
     loadingBar.style.display = "block";
     const script = document.createElement("script");
-    script.src = new URL("Build/w-pt.loader.js?v=5b3e9af", DEPLOYED_BASE).href;
+    script.src = new URL("Build/w-pt.loader.js?v=addr-cache-route-1", DEPLOYED_BASE).href;
     script.onload = () => {
       createUnityInstance(canvas, config, progress => {
         progressBarFull.style.width = (progress * 100) + "%";
