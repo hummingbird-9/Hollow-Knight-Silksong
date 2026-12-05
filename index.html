@@ -28,9 +28,6 @@ let loaderStage = "initializing";
 const CACHE_NAME = "hksilksongcache-v3";
 const SOURCE_CDN = "https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/";
 const DEPLOYED_BASE = new URL("./", window.location.href).href;
-const ZIP_PART_COUNT = 100;
-const ZIP_EXPECTED_BYTES = 2083139638;
-const ZIP_READER_URL = "https://unpkg.com/@zip.js/zip.js@2.7.57/index.min.js";
 
 const originalFetch = window.fetch.bind(window);
 window.fetch = async function(resource, options) {
@@ -44,35 +41,36 @@ window.fetch = async function(resource, options) {
   }
 
   try {
-    const requestUrl = new URL(requestObject ? requestObject.url : resource, location.href);
-    const streamingMarker = "/StreamingAssets/";
+    const requestUrl = new URL(requestObject ? requestObject.url : String(resource), location.href);
+    const streamingMarker = "/StreamingAssets/aa/";
     const streamingIndex = requestUrl.pathname.indexOf(streamingMarker);
 
-    // Game data, the framework, and the WASM executable do not live in this
-    // asset cache. Bypass Cache API entirely for those requests.
+    // Only Addressables catalog and bundle files use this cache. Videos and
+    // other StreamingAssets bypass it and are fetched normally.
     if (streamingIndex === -1) return originalFetch(resource, options);
 
     const cache = await caches.open(CACHE_NAME);
     let cached = await cache.match(requestUrl.href);
+    const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
 
-    // The extraction cache uses the deployed page origin, while the Unity
-    // loader may request assets from the raw-GitHub <base> URL. Try both exact
-    // keys instead of enumerating every cache key on low-memory devices.
+    // Preserve assets extracted by earlier builds without scanning the cache.
     if (!cached) {
-      const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-      const deployedAssetUrl = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
-      cached = await cache.match(deployedAssetUrl);
+      const deployedUrl = new URL("StreamingAssets/aa/" + assetPath, DEPLOYED_BASE).href;
+      cached = await cache.match(deployedUrl);
     }
     if (!cached) {
-      const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-      const sourceAssetUrl = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
-      cached = await cache.match(sourceAssetUrl);
+      const sourceUrl = new URL("StreamingAssets/aa/" + assetPath, SOURCE_CDN).href;
+      cached = await cache.match(sourceUrl);
     }
 
     if (cached) return cached;
   } catch (error) {
-    console.warn("Asset cache lookup failed; using network:", error);
+    console.warn("Addressables cache lookup failed; using network:", error);
   }
+
+  // Addressables requests the catalog and each bundle by its own URL. Let
+  // Unity fetch only what the game actually needs instead of unpacking the
+  // complete multi-gigabyte ZIP before the player starts.
   return originalFetch(resource, options);
 };
 
@@ -83,193 +81,20 @@ async function cleanupOldCaches() {
     .map(name => caches.delete(name)));
 }
 
-function formatMiB(bytes) {
-  return (bytes / 1048576).toFixed(1);
-}
-
-function formatMB(bytes) {
-  return (bytes / 1000000).toFixed(1);
-}
-
-function updateProgress(label, loaded, total) {
-  const percent = total > 0 ? Math.min(100, Math.floor((loaded / total) * 100)) : 0;
-  loadingText.textContent =
-    label + "... " + formatMB(loaded) + " / " + formatMB(total) + " MB (" + percent + "%)";
-}
-
-function yieldToBrowser() {
-  return new Promise(resolve => setTimeout(resolve, 0));
-}
-
-/*
- * The old loader held 100 downloaded parts, copied them into a second ~2 GB
- * ArrayBuffer, wrapped that in a Blob, and then asked JSZip to inflate it.
- * This writes each network chunk straight to the origin-private filesystem.
- * zip.js then seeks the on-disk File and extracts one entry at a time.
- */
-async function downloadArchiveToOPFS() {
-  loaderStage = "opening browser disk storage";
-  if (!navigator.storage || !navigator.storage.getDirectory) {
-    throw new Error("This browser does not support the required on-disk streaming storage (OPFS). Please use a current Chromium-based browser.");
-  }
-
-  updateProgress("Loading", 0, ZIP_EXPECTED_BYTES);
-  const root = await navigator.storage.getDirectory();
-  loaderStage = "creating the temporary on-disk archive";
-  const archiveHandle = await root.getFileHandle("silksong-webgl-download.tmp", { create: true });
-  const writable = await archiveHandle.createWritable({ keepExistingData: false });
-  let downloaded = 0;
-  let nextProgressUpdate = 0;
-  updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
-
-  try {
-    loaderStage = "downloading the archive to browser disk storage";
-    for (let part = 1; part <= ZIP_PART_COUNT; part++) {
-      const response = await originalFetch(SOURCE_CDN + "StreamingAssets/aa/WebGL.zip.part" + part, { cache: "no-store" });
-      if (!response.ok) throw new Error("Could not download archive part " + part + " (HTTP " + response.status + ")");
-
-      if (!response.body) {
-        const buffer = await response.arrayBuffer();
-        await writable.write(new Uint8Array(buffer));
-        downloaded += buffer.byteLength;
-        updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
-      } else {
-        const reader = response.body.getReader();
-        try {
-          while (true) {
-            const result = await reader.read();
-            if (result.done) break;
-            await writable.write(result.value);
-            downloaded += result.value.byteLength;
-            if (downloaded >= nextProgressUpdate) {
-              updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
-              nextProgressUpdate = downloaded + 1048576;
-            }
-          }
-        } finally {
-          reader.releaseLock();
-        }
-      }
-      updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
-      await yieldToBrowser();
-    }
-    await writable.close();
-  } catch (error) {
-    try { await writable.abort(); } catch (_) {}
-    throw error;
-  }
-
-  if (downloaded !== ZIP_EXPECTED_BYTES) {
-    throw new Error("The downloaded archive is incomplete (" + formatMiB(downloaded) + " MiB). Please retry after checking your connection.");
-  }
-  return archiveHandle;
-}
-
-function safeAssetUrl(filename) {
-  const normalized = filename.replace(/\\/g, "/");
-  if (!normalized || normalized.startsWith("/") || normalized.split("/").some(part => part === ".." || part === ".")) {
-    throw new Error("Unsafe path in asset archive: " + filename);
-  }
-  // Unity requests StreamingAssets relative to this CDN root. Normalize both
-  // possible ZIP layouts (aa/... and StreamingAssets/aa/...) to one URL.
-  const assetPath = normalized.replace(/^StreamingAssets\//, "");
-  return new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
-}
-
-async function extractArchiveToCache(archiveHandle) {
-  loaderStage = "opening the downloaded ZIP archive";
-  loadingText.textContent = "OPENING DISK-BACKED ARCHIVE...";
-  const { ZipReader, BlobReader } = await import(ZIP_READER_URL);
-  const archiveFile = await archiveHandle.getFile();
-  const zipReader = new ZipReader(new BlobReader(archiveFile), { useWebWorkers: false });
-  const cache = await caches.open(CACHE_NAME);
-  let completed = 0;
-  let extractedBytes = 0;
-  let nextProgressUpdate = 0;
-
-  let entries = [];
-  try {
-    loaderStage = "reading the ZIP file directory";
-    entries = await zipReader.getEntries();
-    const total = entries.reduce(
-      (count, entry) => count + (entry.directory ? 0 : 1),
-      0
-    );
-    const totalBytes = entries.reduce(
-      (sum, entry) => sum + (entry.directory ? 0 : (Number(entry.uncompressedSize) || 0)),
-      0
-    );
-    updateProgress("Extracting", 0, totalBytes);
-
-    loaderStage = "extracting game assets into the browser cache";
-    for (const entry of entries) {
-      if (entry.directory) continue;
-      const assetUrl = safeAssetUrl(entry.filename);
-
-      // Count decompressed bytes as they pass directly into Cache API storage.
-      const transfer = new TransformStream({
-        transform(chunk, controller) {
-          extractedBytes += chunk.byteLength;
-          if (extractedBytes >= nextProgressUpdate) {
-            updateProgress("Extracting", extractedBytes, totalBytes);
-            nextProgressUpdate = extractedBytes + 1048576;
-          }
-          controller.enqueue(chunk);
-        }
-      });
-      const cacheWrite = cache.put(
-        new Request(assetUrl),
-        new Response(transfer.readable, {
-          headers: { "Content-Type": "application/octet-stream" }
-        })
-      );
-      await Promise.all([
-        entry.getData(transfer.writable),
-        cacheWrite
-      ]);
-      completed++;
-
-      if ((completed % 4) === 0) {
-        updateProgress("Extracting", extractedBytes, totalBytes);
-        await yieldToBrowser();
-      }
-    }
-
-
-    updateProgress("Extracting", totalBytes, totalBytes);
-    await cache.put(new Request(new URL("CACHE_COMPLETE", location.href)), new Response("ok"));
-    console.log("Silksong asset cache complete:", completed, "files", formatMB(extractedBytes) + " MB");
-  } finally {
-    // Drop the ZIP entry arrays before releasing the reader so their references
-    // do not linger while Unity initializes on memory-constrained devices.
-    entries.length = 0;
-    await zipReader.close();
-  }
-}
-
 async function prepareAssets() {
-  loaderStage = "opening the game asset cache";
+  loaderStage = "preparing on-demand Addressables";
   const cache = await caches.open(CACHE_NAME);
-  if (await cache.match(new URL("CACHE_COMPLETE", location.href).href)) {
-    loadingText.textContent = "Loading... cached assets ready";
-    return;
+  const completeMarker = new URL("CACHE_COMPLETE", location.href).href;
+
+  if (await cache.match(completeMarker)) {
+    loadingText.textContent = "Loading... existing Addressables cache ready";
+  } else {
+    loadingText.textContent = "Loading... game assets will stream as needed";
   }
 
-  // A partial extraction must never be mistaken for a complete cache.
-  for (const request of await cache.keys()) await cache.delete(request);
-
-  const archiveHandle = await downloadArchiveToOPFS();
-  try {
-    await extractArchiveToCache(archiveHandle);
-  } finally {
-    // The archive is temporary; only extracted game files remain cached.
-    try {
-      const root = await navigator.storage.getDirectory();
-      await root.removeEntry("silksong-webgl-download.tmp");
-    } catch (error) {
-      console.warn("Could not remove temporary archive:", error);
-    }
-  }
+  console.info(
+    "Addressables are loading on demand; skipping the full 2 GB archive download and extraction."
+  );
 }
 
 (async () => {
