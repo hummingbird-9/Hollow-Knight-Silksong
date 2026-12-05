@@ -25,6 +25,6 @@
     "m_ClassName": ""
   },
   "m_AddressablesVersion": "2.4.6",
-  "m_maxConcurrentWebRequests": 2,
+  "m_maxConcurrentWebRequests": 1,
   "m_CatalogRequestsTimeout": 0
 }
