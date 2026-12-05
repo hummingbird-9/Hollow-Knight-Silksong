@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="TemplateData/style.css">
   </head>
   <body>
-    <div id="loading-text" style="color: white; font-size: 24px; font-family: monospace; text-align: center; margin: 20px;">PREPARING GAME...</div>
+    <div id="loading-text" role="status" aria-live="polite" style="color: white; font-size: 18px; font-family: monospace; font-variant-numeric: tabular-nums; text-align: center; margin: 20px;">Loading... 0.0 / 2083.1 MB (0%)</div>
     <div id="unity-container">
       <canvas id="unity-canvas" width="960" height="600" tabindex="-1"></canvas>
       <div id="unity-loading-bar">
@@ -57,6 +57,16 @@ function formatMiB(bytes) {
   return (bytes / 1048576).toFixed(1);
 }
 
+function formatMB(bytes) {
+  return (bytes / 1000000).toFixed(1);
+}
+
+function updateProgress(label, loaded, total) {
+  const percent = total > 0 ? Math.min(100, Math.floor((loaded / total) * 100)) : 0;
+  loadingText.textContent =
+    label + "... " + formatMB(loaded) + " / " + formatMB(total) + " MB (" + percent + "%)";
+}
+
 function yieldToBrowser() {
   return new Promise(resolve => setTimeout(resolve, 0));
 }
@@ -72,15 +82,16 @@ async function downloadArchiveToOPFS() {
     throw new Error("This browser does not support the required on-disk streaming storage (OPFS). Please use a current Chromium-based browser.");
   }
 
-  loadingText.textContent = "PREPARING ON-DISK ASSET DOWNLOAD...";
+  updateProgress("Loading", 0, ZIP_EXPECTED_BYTES);
   const root = await navigator.storage.getDirectory();
   const archiveHandle = await root.getFileHandle("silksong-webgl-download.tmp", { create: true });
   const writable = await archiveHandle.createWritable({ keepExistingData: false });
   let downloaded = 0;
+  let nextProgressUpdate = 0;
+  updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
 
   try {
     for (let part = 1; part <= ZIP_PART_COUNT; part++) {
-      loadingText.textContent = "DOWNLOADING ASSETS... (part " + part + "/" + ZIP_PART_COUNT + ", " + formatMiB(downloaded) + " MiB)";
       const response = await originalFetch(SOURCE_CDN + "StreamingAssets/aa/WebGL.zip.part" + part, { cache: "no-store" });
       if (!response.ok) throw new Error("Could not download archive part " + part + " (HTTP " + response.status + ")");
 
@@ -88,6 +99,7 @@ async function downloadArchiveToOPFS() {
         const buffer = await response.arrayBuffer();
         await writable.write(new Uint8Array(buffer));
         downloaded += buffer.byteLength;
+        updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
       } else {
         const reader = response.body.getReader();
         try {
@@ -96,14 +108,16 @@ async function downloadArchiveToOPFS() {
             if (result.done) break;
             await writable.write(result.value);
             downloaded += result.value.byteLength;
-            if ((downloaded & 0x7fffff) < result.value.byteLength) {
-              loadingText.textContent = "DOWNLOADING ASSETS... (" + formatMiB(downloaded) + " / " + formatMiB(ZIP_EXPECTED_BYTES) + " MiB)";
+            if (downloaded >= nextProgressUpdate) {
+              updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
+              nextProgressUpdate = downloaded + 1048576;
             }
           }
         } finally {
           reader.releaseLock();
         }
       }
+      updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
       await yieldToBrowser();
     }
     await writable.close();
@@ -136,20 +150,33 @@ async function extractArchiveToCache(archiveHandle) {
   const zipReader = new ZipReader(new BlobReader(archiveFile), { useWebWorkers: false });
   const cache = await caches.open(CACHE_NAME);
   let completed = 0;
-
+  let extractedBytes = 0;
+  let nextProgressUpdate = 0;
 
   try {
     const entries = await zipReader.getEntries();
     const files = entries.filter(entry => !entry.directory);
     const total = files.length;
+    const totalBytes = files.reduce(
+      (sum, entry) => sum + (Number(entry.uncompressedSize) || 0),
+      0
+    );
+    updateProgress("Extracting", 0, totalBytes);
 
     for (const entry of files) {
       const assetUrl = safeAssetUrl(entry.filename);
-      loadingText.textContent = "EXTRACTING ASSETS... (" + completed + "/" + total + ")";
 
-      // Pipe decompressed bytes directly into Cache API storage. This avoids
-      // materializing a second full-size Blob for each bundle in JS memory.
-      const transfer = new TransformStream();
+      // Count decompressed bytes as they pass directly into Cache API storage.
+      const transfer = new TransformStream({
+        transform(chunk, controller) {
+          extractedBytes += chunk.byteLength;
+          if (extractedBytes >= nextProgressUpdate) {
+            updateProgress("Extracting", extractedBytes, totalBytes);
+            nextProgressUpdate = extractedBytes + 1048576;
+          }
+          controller.enqueue(chunk);
+        }
+      });
       const cacheWrite = cache.put(
         new Request(assetUrl),
         new Response(transfer.readable, {
@@ -163,14 +190,15 @@ async function extractArchiveToCache(archiveHandle) {
       completed++;
 
       if ((completed % 4) === 0) {
-        loadingText.textContent = "EXTRACTING ASSETS... (" + completed + "/" + total + ")";
+        updateProgress("Extracting", extractedBytes, totalBytes);
         await yieldToBrowser();
       }
     }
 
 
+    updateProgress("Extracting", totalBytes, totalBytes);
     await cache.put(new Request(new URL("CACHE_COMPLETE", location.href)), new Response("ok"));
-    console.log("Silksong asset cache complete:", completed, "files");
+    console.log("Silksong asset cache complete:", completed, "files", formatMB(extractedBytes) + " MB");
   } finally {
     await zipReader.close();
   }
@@ -179,7 +207,7 @@ async function extractArchiveToCache(archiveHandle) {
 async function prepareAssets() {
   const cache = await caches.open(CACHE_NAME);
   if (await cache.match(new URL("CACHE_COMPLETE", location.href).href)) {
-    loadingText.textContent = "LOADING CACHED ASSETS...";
+    loadingText.textContent = "Loading... cached assets ready";
     return;
   }
 
@@ -243,6 +271,7 @@ async function prepareAssets() {
     script.onload = () => {
       createUnityInstance(canvas, config, progress => {
         progressBarFull.style.width = (progress * 100) + "%";
+        loadingText.textContent = "Starting game... " + Math.floor(progress * 100) + "%";
       }).then(() => {
         loadingBar.remove();
         loadingText.remove();
