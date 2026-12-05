@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en-us">
   <head>
-    <base href="https://github.com/pine-and-frost/hollow-knight-silksong/blob/master/">
+    <base href="https://cdn.jsdelivr.net/gh/pine-and-frost/hollow-knight-silksong@master/">
     <meta charset="utf-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -230,6 +230,9 @@ async function prepareAssets() {
       companyName: "EDUrocks Group, Truffled, GN-Math",
       productName: "Hollow Knight SilkSong",
       productVersion: "1.0",
+      // The page-level Cache API owns StreamingAssets caching; disable the
+      // separate Unity cache to avoid storing every bundle twice.
+      cacheControl: () => "no-store",
       showBanner: unityShowBanner
     };
 
