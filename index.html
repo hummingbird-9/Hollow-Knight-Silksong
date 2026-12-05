@@ -55,13 +55,18 @@ window.fetch = async function(resource, options) {
     const cache = await caches.open(CACHE_NAME);
     let cached = await cache.match(requestUrl.href);
 
-    // Older versions cached under raw.githubusercontent.com. Build that exact
-    // legacy URL instead of enumerating every cache key (which creates a large
-    // temporary array on low-memory devices).
+    // The extraction cache uses the deployed page origin, while the Unity
+    // loader may request assets from the raw-GitHub <base> URL. Try both exact
+    // keys instead of enumerating every cache key on low-memory devices.
     if (!cached) {
-      const legacyPath = requestUrl.pathname.slice(streamingIndex + 1);
-      const legacyUrl = new URL(legacyPath, SOURCE_CDN).href;
-      cached = await cache.match(legacyUrl);
+      const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
+      const deployedAssetUrl = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
+      cached = await cache.match(deployedAssetUrl);
+    }
+    if (!cached) {
+      const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
+      const sourceAssetUrl = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
+      cached = await cache.match(sourceAssetUrl);
     }
 
     if (cached) return cached;
@@ -69,7 +74,7 @@ window.fetch = async function(resource, options) {
     console.warn("Asset cache lookup failed; using network:", error);
   }
   return originalFetch(resource, options);
-};;
+};
 
 async function cleanupOldCaches() {
   loaderStage = "checking browser asset caches";
