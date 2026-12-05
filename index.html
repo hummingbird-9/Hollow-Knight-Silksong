@@ -24,6 +24,7 @@
 
 <script>
 const loadingText = document.querySelector("#loading-text");
+let loaderStage = "initializing";
 const CACHE_NAME = "hksilksongcache-v3";
 const SOURCE_CDN = "https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/";
 const ZIP_PART_COUNT = 100;
@@ -48,6 +49,7 @@ window.fetch = async function(resource, options) {
 };
 
 async function cleanupOldCaches() {
+  loaderStage = "checking browser asset caches";
   const names = await caches.keys();
   await Promise.all(names.filter(name => name.startsWith("hksilksongcache-") && name !== CACHE_NAME)
     .map(name => caches.delete(name)));
@@ -78,12 +80,14 @@ function yieldToBrowser() {
  * zip.js then seeks the on-disk File and extracts one entry at a time.
  */
 async function downloadArchiveToOPFS() {
+  loaderStage = "opening browser disk storage";
   if (!navigator.storage || !navigator.storage.getDirectory) {
     throw new Error("This browser does not support the required on-disk streaming storage (OPFS). Please use a current Chromium-based browser.");
   }
 
   updateProgress("Loading", 0, ZIP_EXPECTED_BYTES);
   const root = await navigator.storage.getDirectory();
+  loaderStage = "creating the temporary on-disk archive";
   const archiveHandle = await root.getFileHandle("silksong-webgl-download.tmp", { create: true });
   const writable = await archiveHandle.createWritable({ keepExistingData: false });
   let downloaded = 0;
@@ -91,6 +95,7 @@ async function downloadArchiveToOPFS() {
   updateProgress("Loading", downloaded, ZIP_EXPECTED_BYTES);
 
   try {
+    loaderStage = "downloading the archive to browser disk storage";
     for (let part = 1; part <= ZIP_PART_COUNT; part++) {
       const response = await originalFetch(SOURCE_CDN + "StreamingAssets/aa/WebGL.zip.part" + part, { cache: "no-store" });
       if (!response.ok) throw new Error("Could not download archive part " + part + " (HTTP " + response.status + ")");
@@ -144,6 +149,7 @@ function safeAssetUrl(filename) {
 }
 
 async function extractArchiveToCache(archiveHandle) {
+  loaderStage = "opening the downloaded ZIP archive";
   loadingText.textContent = "OPENING DISK-BACKED ARCHIVE...";
   const { ZipReader, BlobReader } = await import(ZIP_READER_URL);
   const archiveFile = await archiveHandle.getFile();
@@ -154,6 +160,7 @@ async function extractArchiveToCache(archiveHandle) {
   let nextProgressUpdate = 0;
 
   try {
+    loaderStage = "reading the ZIP file directory";
     const entries = await zipReader.getEntries();
     const files = entries.filter(entry => !entry.directory);
     const total = files.length;
@@ -163,6 +170,7 @@ async function extractArchiveToCache(archiveHandle) {
     );
     updateProgress("Extracting", 0, totalBytes);
 
+    loaderStage = "extracting game assets into the browser cache";
     for (const entry of files) {
       const assetUrl = safeAssetUrl(entry.filename);
 
@@ -205,6 +213,7 @@ async function extractArchiveToCache(archiveHandle) {
 }
 
 async function prepareAssets() {
+  loaderStage = "opening the game asset cache";
   const cache = await caches.open(CACHE_NAME);
   if (await cache.match(new URL("CACHE_COMPLETE", location.href).href)) {
     loadingText.textContent = "Loading... cached assets ready";
@@ -235,6 +244,7 @@ async function prepareAssets() {
     await cleanupOldCaches();
     await prepareAssets();
 
+    loaderStage = "initializing the Unity WebGL player";
     const canvas = document.querySelector("#unity-canvas");
     const loadingBar = document.querySelector("#unity-loading-bar");
     const progressBarFull = document.querySelector("#unity-progress-bar-full");
@@ -285,8 +295,24 @@ async function prepareAssets() {
     };
     document.body.appendChild(script);
   } catch (error) {
-    console.error(error);
-    loadingText.textContent = "ERROR: " + (error.message || error);
+    const errorName = error && error.name ? error.name : "Error";
+    console.error("Silksong loader failed while " + loaderStage + ":", error);
+    loadingText.style.maxWidth = "760px";
+    loadingText.style.margin = "24px auto";
+    loadingText.style.padding = "0 20px";
+    loadingText.style.lineHeight = "1.6";
+    loadingText.style.whiteSpace = "normal";
+
+    if (errorName === "InvalidStateError") {
+      loadingText.textContent =
+        "BROWSER STORAGE ERROR while " + loaderStage + ". This can happen when Chromium's local storage database becomes corrupted. Fully quit and restart Chrome, then try this game in a temporary/new browser profile. Do not clear browsing data or delete browser storage yet if you have local game saves. Details: " + (error.message || error);
+    } else if (errorName === "QuotaExceededError") {
+      loadingText.textContent =
+        "NOT ENOUGH BROWSER STORAGE while " + loaderStage + ". Free disk space and check the browser's site-storage quota, then reload. Details: " + (error.message || error);
+    } else {
+      loadingText.textContent =
+        "ERROR while " + loaderStage + " (" + errorName + "): " + (error.message || error);
+    }
   }
 })();
 </script>
