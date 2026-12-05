@@ -261,6 +261,10 @@ async function prepareAssets() {
     }
 
     const buildUrl = "Build";
+    // Load the executable Unity loader from the same deployed origin as this
+    // page. raw.githubusercontent.com serves repository files as plain text
+    // in some contexts, which browsers may reject as executable JavaScript.
+    const deployedBase = new URL("./", window.location.href).href;
     const config = {
       dataUrl: SOURCE_CDN + buildUrl + "/w-pt.data.unityweb",
       frameworkUrl: SOURCE_CDN + buildUrl + "/w-pt.framework.js.unityweb",
@@ -277,7 +281,7 @@ async function prepareAssets() {
 
     loadingBar.style.display = "block";
     const script = document.createElement("script");
-    script.src = SOURCE_CDN + "Build/w-pt.loader.js";
+    script.src = new URL("Build/w-pt.loader.js?v=eb7a30c", deployedBase).href;
     script.onload = () => {
       createUnityInstance(canvas, config, progress => {
         progressBarFull.style.width = (progress * 100) + "%";
@@ -290,8 +294,9 @@ async function prepareAssets() {
         loadingText.textContent = "GAME STARTUP ERROR: " + (error.message || error);
       });
     };
-    script.onerror = () => {
-      loadingText.textContent = "ERROR: Could not load the Unity WebGL loader.";
+    script.onerror = event => {
+      console.error("Unity WebGL loader request failed:", script.src, event);
+      loadingText.textContent = "ERROR: Could not load the Unity WebGL loader from " + script.src;
     };
     document.body.appendChild(script);
   } catch (error) {
