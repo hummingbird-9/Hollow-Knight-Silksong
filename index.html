@@ -34,38 +34,42 @@ const ZIP_READER_URL = "https://unpkg.com/@zip.js/zip.js@2.7.57/index.min.js";
 
 const originalFetch = window.fetch.bind(window);
 window.fetch = async function(resource, options) {
-  const method = (options && options.method) || (resource instanceof Request ? resource.method : "GET");
-  const range = resource instanceof Request ? resource.headers.get("Range") : (options && options.headers && new Headers(options.headers).get("Range"));
-  if (method.toUpperCase() !== "GET" || range) return originalFetch(resource, options);
+  const requestObject = resource instanceof Request ? resource : null;
+  const method = (options && options.method) || (requestObject && requestObject.method) || "GET";
+  const headers = new Headers(
+    (options && options.headers) || (requestObject && requestObject.headers) || undefined
+  );
+  if (method.toUpperCase() !== "GET" || headers.has("Range")) {
+    return originalFetch(resource, options);
+  }
 
   try {
-    const requestUrl = new URL(typeof resource === "string" ? resource : resource.url, location.href);
+    const requestUrl = new URL(requestObject ? requestObject.url : resource, location.href);
+    const streamingMarker = "/StreamingAssets/";
+    const streamingIndex = requestUrl.pathname.indexOf(streamingMarker);
+
+    // Game data, the framework, and the WASM executable do not live in this
+    // asset cache. Bypass Cache API entirely for those requests.
+    if (streamingIndex === -1) return originalFetch(resource, options);
+
     const cache = await caches.open(CACHE_NAME);
     let cached = await cache.match(requestUrl.href);
 
-    // Older cache versions keyed the extracted bundles under raw.githubusercontent.com,
-    // while newer Unity builds can request them from this deployed page origin.
-    // Fall back to a unique bundle filename so existing 2.5 GB caches are reused
-    // without downloading and extracting the full archive again.
-    if (!cached && requestUrl.pathname.includes("/StreamingAssets/")) {
-      const requestedName = decodeURIComponent(requestUrl.pathname.split("/").pop());
-      if (requestedName) {
-        for (const key of await cache.keys()) {
-          const keyUrl = new URL(key.url);
-          const cachedName = decodeURIComponent(keyUrl.pathname.split("/").pop());
-          if (cachedName === requestedName) {
-            cached = await cache.match(key);
-            if (cached) break;
-          }
-        }
-      }
+    // Older versions cached under raw.githubusercontent.com. Build that exact
+    // legacy URL instead of enumerating every cache key (which creates a large
+    // temporary array on low-memory devices).
+    if (!cached) {
+      const legacyPath = requestUrl.pathname.slice(streamingIndex + 1);
+      const legacyUrl = new URL(legacyPath, SOURCE_CDN).href;
+      cached = await cache.match(legacyUrl);
     }
+
     if (cached) return cached;
   } catch (error) {
     console.warn("Asset cache lookup failed; using network:", error);
   }
   return originalFetch(resource, options);
-};
+};;
 
 async function cleanupOldCaches() {
   loaderStage = "checking browser asset caches";
@@ -178,10 +182,12 @@ async function extractArchiveToCache(archiveHandle) {
   let extractedBytes = 0;
   let nextProgressUpdate = 0;
 
+  let entries = [];
+  let files = [];
   try {
     loaderStage = "reading the ZIP file directory";
-    const entries = await zipReader.getEntries();
-    const files = entries.filter(entry => !entry.directory);
+    entries = await zipReader.getEntries();
+    files = entries.filter(entry => !entry.directory);
     const total = files.length;
     const totalBytes = files.reduce(
       (sum, entry) => sum + (Number(entry.uncompressedSize) || 0),
@@ -227,6 +233,10 @@ async function extractArchiveToCache(archiveHandle) {
     await cache.put(new Request(new URL("CACHE_COMPLETE", location.href)), new Response("ok"));
     console.log("Silksong asset cache complete:", completed, "files", formatMB(extractedBytes) + " MB");
   } finally {
+    // Drop the ZIP entry arrays before releasing the reader so their references
+    // do not linger while Unity initializes on memory-constrained devices.
+    files.length = 0;
+    entries.length = 0;
     await zipReader.close();
   }
 }
