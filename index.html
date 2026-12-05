@@ -188,20 +188,22 @@ async function extractArchiveToCache(archiveHandle) {
   let nextProgressUpdate = 0;
 
   let entries = [];
-  let files = [];
   try {
     loaderStage = "reading the ZIP file directory";
     entries = await zipReader.getEntries();
-    files = entries.filter(entry => !entry.directory);
-    const total = files.length;
-    const totalBytes = files.reduce(
-      (sum, entry) => sum + (Number(entry.uncompressedSize) || 0),
+    const total = entries.reduce(
+      (count, entry) => count + (entry.directory ? 0 : 1),
+      0
+    );
+    const totalBytes = entries.reduce(
+      (sum, entry) => sum + (entry.directory ? 0 : (Number(entry.uncompressedSize) || 0)),
       0
     );
     updateProgress("Extracting", 0, totalBytes);
 
     loaderStage = "extracting game assets into the browser cache";
-    for (const entry of files) {
+    for (const entry of entries) {
+      if (entry.directory) continue;
       const assetUrl = safeAssetUrl(entry.filename);
 
       // Count decompressed bytes as they pass directly into Cache API storage.
@@ -240,7 +242,6 @@ async function extractArchiveToCache(archiveHandle) {
   } finally {
     // Drop the ZIP entry arrays before releasing the reader so their references
     // do not linger while Unity initializes on memory-constrained devices.
-    files.length = 0;
     entries.length = 0;
     await zipReader.close();
   }
