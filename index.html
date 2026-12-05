@@ -38,11 +38,9 @@ window.fetch = async function(resource, options) {
 
   try {
     const requestUrl = new URL(typeof resource === "string" ? resource : resource.url, location.href);
-    if (requestUrl.origin === location.origin) {
-      const cache = await caches.open(CACHE_NAME);
-      const cached = await cache.match(requestUrl.href);
-      if (cached) return cached;
-    }
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(requestUrl.href);
+    if (cached) return cached;
   } catch (error) {
     console.warn("Asset cache lookup failed; using network:", error);
   }
@@ -125,9 +123,10 @@ function safeAssetUrl(filename) {
   if (!normalized || normalized.startsWith("/") || normalized.split("/").some(part => part === ".." || part === ".")) {
     throw new Error("Unsafe path in asset archive: " + filename);
   }
-  const url = new URL(normalized, location.href);
-  if (url.origin !== location.origin) throw new Error("Asset path escaped the game origin: " + filename);
-  return url.href;
+  // Unity requests StreamingAssets relative to this CDN root. Normalize both
+  // possible ZIP layouts (aa/... and StreamingAssets/aa/...) to one URL.
+  const assetPath = normalized.replace(/^StreamingAssets\\//, "");
+  return new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
 }
 
 async function extractArchiveToCache(archiveHandle) {
@@ -213,10 +212,10 @@ async function prepareAssets() {
 
     const buildUrl = "Build";
     const config = {
-      dataUrl: buildUrl + "/w-pt.data.unityweb",
-      frameworkUrl: buildUrl + "/w-pt.framework.js.unityweb",
-      codeUrl: buildUrl + "/w-pt.wasm.unityweb",
-      streamingAssetsUrl: "StreamingAssets",
+      dataUrl: SOURCE_CDN + buildUrl + "/w-pt.data.unityweb",
+      frameworkUrl: SOURCE_CDN + buildUrl + "/w-pt.framework.js.unityweb",
+      codeUrl: SOURCE_CDN + buildUrl + "/w-pt.wasm.unityweb",
+      streamingAssetsUrl: SOURCE_CDN + "StreamingAssets",
       companyName: "EDUrocks Group, Truffled, GN-Math",
       productName: "Hollow Knight SilkSong",
       productVersion: "1.0",
