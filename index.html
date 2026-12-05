@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en-us">
   <head>
-    <base href="https://cdn.jsdelivr.net/gh/pine-and-frost/hollow-knight-silksong@master/">
+    <base href="https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/">
     <meta charset="utf-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -25,10 +25,10 @@
 <script>
 const loadingText = document.querySelector("#loading-text");
 const CACHE_NAME = "hksilksongcache-v3";
-const SOURCE_CDN = "https://cdn.jsdelivr.net/gh/pine-and-frost/hollow-knight-silksong@master/";
+const SOURCE_CDN = "https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/";
 const ZIP_PART_COUNT = 100;
 const ZIP_EXPECTED_BYTES = 2083139638;
-const ZIP_READER_URL = "https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.7.57/+esm";
+const ZIP_READER_URL = "https://unpkg.com/@zip.js/zip.js@2.7.57/index.min.js";
 
 const originalFetch = window.fetch.bind(window);
 window.fetch = async function(resource, options) {
