@@ -110,6 +110,48 @@ function holdAddressableBundleSlot(response) {
   }
 }
 
+// Existing users may already have a complete v3 cache created before the
+// Content-Length fix. Upgrade each old bundle lazily, using a streaming size
+// pass and a tiny sidecar entry; this avoids redownloading the 2 GB ZIP.
+async function addContentLengthForLegacyBundle(cache, cacheKey, response) {
+  if (!response || !response.body || response.headers.get("Content-Length")) {
+    return response;
+  }
+
+  const sizeUrl = new URL(cacheKey);
+  sizeUrl.searchParams.set("__hks_bundle_size", "1");
+
+  const storedSize = await cache.match(sizeUrl.href);
+  let size = storedSize ? Number(await storedSize.text()) : NaN;
+
+  if (!Number.isSafeInteger(size) || size <= 0) {
+    const reader = response.body.getReader();
+    size = 0;
+    try {
+      while (true) {
+        const result = await reader.read();
+        if (result.done) break;
+        size += result.value.byteLength;
+      }
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+
+    if (!Number.isSafeInteger(size) || size <= 0) return null;
+    await cache.put(new Request(sizeUrl.href), new Response(String(size)));
+    response = await cache.match(cacheKey);
+  }
+
+  if (!response || !response.body) return null;
+  const headers = new Headers(response.headers);
+  headers.set("Content-Length", String(size));
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
+}
+
 window.fetch = async function(resource, options) {
   const requestObject = resource instanceof Request ? resource : null;
   const method = (options && options.method) || (requestObject && requestObject.method) || "GET";
@@ -138,19 +180,24 @@ window.fetch = async function(resource, options) {
   try {
     try {
       const cache = await caches.open(CACHE_NAME);
-      let cached = await cache.match(requestUrl.href);
+      let cachedKey = requestUrl.href;
+      let cached = await cache.match(cachedKey);
 
       // Retain exact-address fallbacks for builds whose base URL differs from
       // the page URL. The normal path is now same-origin and hits the first key.
       if (!cached) {
         const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-        const deployedAssetUrl = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
-        cached = await cache.match(deployedAssetUrl);
+        cachedKey = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
+        cached = await cache.match(cachedKey);
       }
       if (!cached) {
         const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-        const sourceAssetUrl = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
-        cached = await cache.match(sourceAssetUrl);
+        cachedKey = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
+        cached = await cache.match(cachedKey);
+      }
+
+      if (cached && isAddressableBundle && !cached.headers.get("Content-Length")) {
+        cached = await addContentLengthForLegacyBundle(cache, cachedKey, cached);
       }
 
       if (cached) {
