@@ -202,9 +202,10 @@ async function prepareAssets() {
 
 (async () => {
   try {
-    await prepareAssets();
-    // Keep the previous cache until the new cache has been fully extracted.
+    // Asset caches are disposable; clear the old version first to make room
+    // for the temporary archive and the new extracted cache. Saves are separate.
     await cleanupOldCaches();
+    await prepareAssets();
 
     const canvas = document.querySelector("#unity-canvas");
     const loadingBar = document.querySelector("#unity-loading-bar");
