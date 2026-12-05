@@ -112,7 +112,7 @@ async function downloadArchiveToOPFS() {
     throw error;
   }
 
-  if (downloaded < ZIP_EXPECTED_BYTES * 0.98) {
+  if (downloaded !== ZIP_EXPECTED_BYTES) {
     throw new Error("The downloaded archive is incomplete (" + formatMiB(downloaded) + " MiB). Please retry after checking your connection.");
   }
   return archiveHandle;
@@ -202,8 +202,9 @@ async function prepareAssets() {
 
 (async () => {
   try {
-    await cleanupOldCaches();
     await prepareAssets();
+    // Keep the previous cache until the new cache has been fully extracted.
+    await cleanupOldCaches();
 
     const canvas = document.querySelector("#unity-canvas");
     const loadingBar = document.querySelector("#unity-loading-bar");
