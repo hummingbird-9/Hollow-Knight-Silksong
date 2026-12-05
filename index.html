@@ -4,219 +4,214 @@
     <base href="https://github.com/pine-and-frost/hollow-knight-silksong/blob/master/">
     <meta charset="utf-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Unity Web Player | Hollow Knight SilkSong</title>
     <link rel="shortcut icon" href="TemplateData/favicon.ico">
     <link rel="stylesheet" href="TemplateData/style.css">
   </head>
   <body>
-    <div id="loading-text" style="color: white; font-size: 48px; font-family: cursive; text-align: center; margin-top: 20px;"> LOADING...</div>
+    <div id="loading-text" style="color: white; font-size: 24px; font-family: monospace; text-align: center; margin: 20px;">PREPARING GAME...</div>
     <div id="unity-container">
-      <canvas id="unity-canvas" width=960 height=600 tabindex="-1"></canvas>
+      <canvas id="unity-canvas" width="960" height="600" tabindex="-1"></canvas>
       <div id="unity-loading-bar">
         <div id="unity-logo"></div>
         <div id="unity-progress-bar-empty">
           <div id="unity-progress-bar-full"></div>
         </div>
       </div>
-      <div id="unity-warning"> </div>
+      <div id="unity-warning"></div>
     </div>
-    <script src="jszip.js"></script>
 
 <script>
 const loadingText = document.querySelector("#loading-text");
-const CACHE_NAME = "hksilksongcache-v2"; // bump version if needed
+const CACHE_NAME = "hksilksongcache-v3";
+const SOURCE_CDN = "https://cdn.jsdelivr.net/gh/pine-and-frost/hollow-knight-silksong@master/";
+const ZIP_PART_COUNT = 100;
+const ZIP_EXPECTED_BYTES = 2083139638;
+const ZIP_READER_URL = "https://cdn.jsdelivr.net/npm/@zip.js/zip.js@2.7.57/+esm";
 
-/* ================= FETCH OVERRIDE ================= */
-const originalFetch = window.fetch;
-
+const originalFetch = window.fetch.bind(window);
 window.fetch = async function(resource, options) {
-  let url = typeof resource === "string" ? resource : resource.url;
-  let cleanPath = url.split("/").pop();
+  const method = (options && options.method) || (resource instanceof Request ? resource.method : "GET");
+  const range = resource instanceof Request ? resource.headers.get("Range") : (options && options.headers && new Headers(options.headers).get("Range"));
+  if (method.toUpperCase() !== "GET" || range) return originalFetch(resource, options);
 
-  const cache = await caches.open(CACHE_NAME);
-
-  const cachedResponse = await cache.match(cleanPath);
-  if (cachedResponse) {
-    return cachedResponse;
+  try {
+    const requestUrl = new URL(typeof resource === "string" ? resource : resource.url, location.href);
+    if (requestUrl.origin === location.origin) {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(requestUrl.href);
+      if (cached) return cached;
+    }
+  } catch (error) {
+    console.warn("Asset cache lookup failed; using network:", error);
   }
-
   return originalFetch(resource, options);
 };
 
-/* ================= CACHE CHECK ================= */
-async function isCached() {
-  const cache = await caches.open(CACHE_NAME);
-  const done = await cache.match("CACHE_COMPLETE");
-  return !!done;
-}
-
 async function cleanupOldCaches() {
-  const cacheNames = await caches.keys();
-
-  await Promise.all(
-    cacheNames.map(name => {
-      if (name !== CACHE_NAME && name.includes("hksilksong")) {
-        console.log("Deleting old cache:", name);
-        return caches.delete(name);
-      }
-    })
-  );
+  const names = await caches.keys();
+  await Promise.all(names.filter(name => name.startsWith("hksilksongcache-") && name !== CACHE_NAME)
+    .map(name => caches.delete(name)));
 }
 
-/* ================= UNZIP ================= */
-async function unzipAndStore(zipBlob) {
-  if (!zipBlob) {
-    throw new Error("ZIP is missing");
+function formatMiB(bytes) {
+  return (bytes / 1048576).toFixed(1);
+}
+
+function yieldToBrowser() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+/*
+ * The old loader held 100 downloaded parts, copied them into a second ~2 GB
+ * ArrayBuffer, wrapped that in a Blob, and then asked JSZip to inflate it.
+ * This writes each network chunk straight to the origin-private filesystem.
+ * zip.js then seeks the on-disk File and extracts one entry at a time.
+ */
+async function downloadArchiveToOPFS() {
+  if (!navigator.storage || !navigator.storage.getDirectory) {
+    throw new Error("This browser does not support the required on-disk streaming storage (OPFS). Please use a current Chromium-based browser.");
   }
 
-  loadingText.textContent = "EXTRACTING ASSETS...";
+  loadingText.textContent = "PREPARING ON-DISK ASSET DOWNLOAD...";
+  const root = await navigator.storage.getDirectory();
+  const archiveHandle = await root.getFileHandle("silksong-webgl-download.tmp", { create: true });
+  const writable = await archiveHandle.createWritable({ keepExistingData: false });
+  let downloaded = 0;
 
-  const zip = await JSZip.loadAsync(zipBlob);
-  const files = Object.values(zip.files).filter(f => !f.dir);
-  const total = files.length;
+  try {
+    for (let part = 1; part <= ZIP_PART_COUNT; part++) {
+      loadingText.textContent = "DOWNLOADING ASSETS... (part " + part + "/" + ZIP_PART_COUNT + ", " + formatMiB(downloaded) + " MiB)";
+      const response = await originalFetch(SOURCE_CDN + "StreamingAssets/aa/WebGL.zip.part" + part, { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not download archive part " + part + " (HTTP " + response.status + ")");
 
+      if (!response.body) {
+        const buffer = await response.arrayBuffer();
+        await writable.write(new Uint8Array(buffer));
+        downloaded += buffer.byteLength;
+      } else {
+        const reader = response.body.getReader();
+        try {
+          while (true) {
+            const result = await reader.read();
+            if (result.done) break;
+            await writable.write(result.value);
+            downloaded += result.value.byteLength;
+            if ((downloaded & 0x7fffff) < result.value.byteLength) {
+              loadingText.textContent = "DOWNLOADING ASSETS... (" + formatMiB(downloaded) + " / " + formatMiB(ZIP_EXPECTED_BYTES) + " MiB)";
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      await yieldToBrowser();
+    }
+    await writable.close();
+  } catch (error) {
+    try { await writable.abort(); } catch (_) {}
+    throw error;
+  }
+
+  if (downloaded < ZIP_EXPECTED_BYTES * 0.98) {
+    throw new Error("The downloaded archive is incomplete (" + formatMiB(downloaded) + " MiB). Please retry after checking your connection.");
+  }
+  return archiveHandle;
+}
+
+function safeAssetUrl(filename) {
+  const normalized = filename.replace(/\\/g, "/");
+  if (!normalized || normalized.startsWith("/") || normalized.split("/").some(part => part === ".." || part === ".")) {
+    throw new Error("Unsafe path in asset archive: " + filename);
+  }
+  const url = new URL(normalized, location.href);
+  if (url.origin !== location.origin) throw new Error("Asset path escaped the game origin: " + filename);
+  return url.href;
+}
+
+async function extractArchiveToCache(archiveHandle) {
+  loadingText.textContent = "OPENING DISK-BACKED ARCHIVE...";
+  const { ZipReader, BlobReader, BlobWriter } = await import(ZIP_READER_URL);
+  const archiveFile = await archiveHandle.getFile();
+  const zipReader = new ZipReader(new BlobReader(archiveFile), { useWebWorkers: false });
   const cache = await caches.open(CACHE_NAME);
+  let completed = 0;
+  let failed = 0;
 
-  let processed = 0;
-  const batchSize = 10;
+  try {
+    const entries = await zipReader.getEntries();
+    const files = entries.filter(entry => !entry.directory);
+    const total = files.length;
 
-  for (let i = 0; i < files.length; i += batchSize) {
-    const batch = files.slice(i, i + batchSize);
+    for (const entry of files) {
+      const assetUrl = safeAssetUrl(entry.filename);
+      loadingText.textContent = "EXTRACTING ASSETS... (" + completed + "/" + total + ")";
 
-    await Promise.all(batch.map(async (file) => {
-      try {
-        const blob = await file.async("blob");
-        await cache.put(file.name, new Response(blob));
-      } catch (e) {
-        console.error("Failed:", file.name, e);
+      // Keep extraction serial: at most one decompressed asset Blob is live.
+      const blob = await entry.getData(new BlobWriter("application/octet-stream"));
+      await cache.put(new Request(assetUrl), new Response(blob));
+      completed++;
+
+      if ((completed % 4) === 0) {
+        loadingText.textContent = "EXTRACTING ASSETS... (" + completed + "/" + total + ")";
+        await yieldToBrowser();
       }
+    }
 
-      processed++;
-      loadingText.textContent =
-        `EXTRACTING ASSETS... (${processed}/${total})`;
-    }));
-
-    await new Promise(r => setTimeout(r, 0));
+    if (failed) throw new Error(failed + " assets failed to extract.");
+    await cache.put(new Request(new URL("CACHE_COMPLETE", location.href)), new Response("ok"));
+    console.log("Silksong asset cache complete:", completed, "files");
+  } finally {
+    await zipReader.close();
   }
-
-  // ✅ mark cache complete
-  await cache.put("CACHE_COMPLETE", new Response("ok"));
-
-  console.log("Cache complete");
 }
 
-/* ================= DOWNLOAD ================= */
-let loadedBytes = 0;
-
-async function fetchWithProgress(url) {
-  const response = await originalFetch(url);
-
-  if (!response.ok) {
-    throw new Error("Failed to fetch: " + url);
+async function prepareAssets() {
+  const cache = await caches.open(CACHE_NAME);
+  if (await cache.match(new URL("CACHE_COMPLETE", location.href).href)) {
+    loadingText.textContent = "LOADING CACHED ASSETS...";
+    return;
   }
 
-  const reader = response.body.getReader();
-  let chunks = [];
-  let received = 0;
+  // A partial extraction must never be mistaken for a complete cache.
+  for (const request of await cache.keys()) await cache.delete(request);
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    received += value.length;
-    loadedBytes += value.length;
-    chunks.push(value);
-
-    let mbDone = (loadedBytes / (1024 * 1024)).toFixed(2);
-    let mbTotal = '1986.64';
-
-    loadingText.textContent =
-      `DOWNLOADING ASSETS... (${mbDone} MB / ${mbTotal} MB)`;
+  const archiveHandle = await downloadArchiveToOPFS();
+  try {
+    await extractArchiveToCache(archiveHandle);
+  } finally {
+    // The archive is temporary; only extracted game files remain cached.
+    try {
+      const root = await navigator.storage.getDirectory();
+      await root.removeEntry("silksong-webgl-download.tmp");
+    } catch (error) {
+      console.warn("Could not remove temporary archive:", error);
+    }
   }
-
-  let fullBuffer = new Uint8Array(received);
-  let offset = 0;
-
-  for (let chunk of chunks) {
-    fullBuffer.set(chunk, offset);
-    offset += chunk.length;
-  }
-
-  return fullBuffer.buffer;
 }
 
-/* ================= MERGE ================= */
-async function mergeFiles(parts) {
-  console.log("Downloading parts:", parts.length);
-
-  const buffers = await Promise.all(
-    parts.map(part => fetchWithProgress(part))
-  );
-
-  return new Blob(buffers);
-}
-
-/* ================= UTIL ================= */
-function getParts(file, start, end) {
-  // Serve parts from jsDelivr CDN for this repository so the page
-  // fetches raw bytes instead of GitHub blob HTML pages.
-  const CDN_BASE = "https://cdn.jsdelivr.net/gh/pine-and-frost/hollow-knight-silksong@master/";
-  let parts = [];
-  for (let i = start; i <= end; i++) {
-    parts.push(CDN_BASE + file + ".part" + i);
-  }
-  return parts;
-}
-
-/* ================= MAIN ================= */
 (async () => {
   try {
     await cleanupOldCaches();
-    if (!(await isCached())) {
-      loadingText.textContent = "DOWNLOADING ASSETS...";
+    await prepareAssets();
 
-      const webglzip = await mergeFiles(
-        getParts("StreamingAssets/aa/WebGL.zip", 1, 100)
-      );
-
-      await unzipAndStore(webglzip);
-    } else {
-      loadingText.textContent = "LOADING FROM CACHE...";
-    }
-
-    /* ================= UNITY START ================= */
     const canvas = document.querySelector("#unity-canvas");
     const loadingBar = document.querySelector("#unity-loading-bar");
     const progressBarFull = document.querySelector("#unity-progress-bar-full");
     const warningBanner = document.querySelector("#unity-warning");
 
     function unityShowBanner(msg, type) {
-      function update() {
-        warningBanner.style.display =
-          warningBanner.children.length ? 'block' : 'none';
-      }
-
-      let div = document.createElement('div');
-      div.innerHTML = msg;
+      const div = document.createElement("div");
+      div.textContent = msg;
       warningBanner.appendChild(div);
-
-      if (type == 'error') {
-        div.style = 'background:red;padding:10px;';
-      } else {
-        if (type == 'warning') {
-          div.style = 'background:yellow;padding:10px;';
-        }
-        setTimeout(() => {
-          warningBanner.removeChild(div);
-          update();
-        }, 5000);
-      }
-
-      update();
+      if (type === "error") div.style.cssText = "background:red;padding:10px;";
+      else if (type === "warning") div.style.cssText = "background:yellow;padding:10px;";
+      else return;
+      warningBanner.style.display = "block";
     }
 
     const buildUrl = "Build";
-
     const config = {
       dataUrl: buildUrl + "/w-pt.data.unityweb",
       frameworkUrl: buildUrl + "/w-pt.framework.js.unityweb",
@@ -225,30 +220,30 @@ function getParts(file, start, end) {
       companyName: "EDUrocks Group, Truffled, GN-Math",
       productName: "Hollow Knight SilkSong",
       productVersion: "1.0",
-      showBanner: unityShowBanner,
+      showBanner: unityShowBanner
     };
 
     loadingBar.style.display = "block";
-
     const script = document.createElement("script");
-    script.src = "https://cdn.jsdelivr.net/gh/pine-and-frost/hollow-knight-silksong@master/Build/w-pt.loader.js";
-
+    script.src = SOURCE_CDN + "Build/w-pt.loader.js";
     script.onload = () => {
-      createUnityInstance(canvas, config, (progress) => {
+      createUnityInstance(canvas, config, progress => {
         progressBarFull.style.width = (progress * 100) + "%";
-      })
-      .then(() => {
+      }).then(() => {
         loadingBar.remove();
         loadingText.remove();
-      })
-      .catch(alert);
+      }).catch(error => {
+        console.error(error);
+        loadingText.textContent = "GAME STARTUP ERROR: " + (error.message || error);
+      });
     };
-
+    script.onerror = () => {
+      loadingText.textContent = "ERROR: Could not load the Unity WebGL loader.";
+    };
     document.body.appendChild(script);
-
-  } catch (err) {
-    console.error(err);
-    loadingText.textContent = "ERROR: " + err.message;
+  } catch (error) {
+    console.error(error);
+    loadingText.textContent = "ERROR: " + (error.message || error);
   }
 })();
 </script>
