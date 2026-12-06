@@ -90,6 +90,12 @@ const ZIP_EXPECTED_BYTES = 2083139638;
 const ZIP_READER_URL = "https://unpkg.com/@zip.js/zip.js@2.7.57/index.min.js";
 let selectedAssetMode = null;
 let streamingBundleSizes = Object.create(null);
+const KNOWN_STREAMING_ASSET_SIZES = Object.freeze({
+  "aa/settings.json": 1015,
+  "aa/catalog.hash": 32,
+  "aa/catalog.bin": 4171048
+});
+const EXPECTED_CATALOG_HASH = "4f32e26116ff99073cebe22c6cde636b";
 
 const originalFetch = window.fetch.bind(window);
 
@@ -242,6 +248,8 @@ window.fetch = async function(resource, options) {
   // asset cache. Bypass Cache API entirely for those requests.
   if (streamingIndex === -1) return originalFetch(resource, options);
 
+  const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
+  const expectedAssetSize = streamingBundleSizes[assetPath] || KNOWN_STREAMING_ASSET_SIZES[assetPath];
   const isAddressableBundle = requestUrl.pathname.endsWith(".bundle");
   let bundleSlotHeld = false;
   if (isAddressableBundle) {
@@ -252,12 +260,10 @@ window.fetch = async function(resource, options) {
   try {
     if (selectedAssetMode === "stream") {
       let response = await originalFetch(resource, options);
+      if (Number.isSafeInteger(expectedAssetSize) && expectedAssetSize > 0) {
+        response = addContentLengthHeader(response, expectedAssetSize);
+      }
       if (bundleSlotHeld) {
-        const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-        const expectedSize = streamingBundleSizes[assetPath];
-        if (Number.isSafeInteger(expectedSize) && expectedSize > 0) {
-          response = addContentLengthHeader(response, expectedSize);
-        }
         response = holdAddressableBundleSlot(response);
         bundleSlotHeld = false;
       }
@@ -305,8 +311,12 @@ window.fetch = async function(resource, options) {
         cached = await cache.match(cachedKey);
       }
 
-      if (cached && isAddressableBundle && !cached.headers.get("Content-Length")) {
-        cached = await addContentLengthForLegacyBundle(cache, cachedKey, cached);
+      if (cached && !cached.headers.get("Content-Length")) {
+        if (Number.isSafeInteger(expectedAssetSize) && expectedAssetSize > 0) {
+          cached = addContentLengthHeader(cached, expectedAssetSize);
+        } else if (isAddressableBundle) {
+          cached = await addContentLengthForLegacyBundle(cache, cachedKey, cached);
+        }
       }
 
       if (cached) {
@@ -321,11 +331,13 @@ window.fetch = async function(resource, options) {
       console.warn("Asset cache lookup failed; using network:", error);
     }
 
-    const response = await originalFetch(resource, options);
+    let response = await originalFetch(resource, options);
+    if (Number.isSafeInteger(expectedAssetSize) && expectedAssetSize > 0) {
+      response = addContentLengthHeader(response, expectedAssetSize);
+    }
     if (bundleSlotHeld) {
-      const streamedResponse = holdAddressableBundleSlot(response);
+      response = holdAddressableBundleSlot(response);
       bundleSlotHeld = false;
-      return streamedResponse;
     }
     return response;
   } finally {
@@ -510,6 +522,7 @@ async function extractArchiveToCache(archiveHandle) {
 
     updateProgress("Extracting", totalBytes, totalBytes);
     await cache.put(new Request(new URL("CACHE_COMPLETE", location.href)), new Response("ok"));
+    await validateAddressablesRuntimeData("offline");
     console.log("Silksong asset cache complete:", completed, "files", formatMB(extractedBytes) + " MB");
   } finally {
     // Drop the ZIP entry arrays before releasing the reader so their references
@@ -539,12 +552,79 @@ async function loadStreamingBundleSizes() {
   console.info("Silksong streaming mode ready:", entries.length, "bundle sizes loaded.");
 }
 
+
+async function validateAddressablesRuntimeData(mode) {
+  loaderStage = "validating Addressables runtime data";
+  const metadataBase = new URL("StreamingAssets/aa/", DEPLOYED_BASE);
+  const loadAsset = async filename => {
+    const url = new URL(filename, metadataBase).href;
+    let response;
+
+    if (mode === "offline") {
+      const cache = await caches.open(CACHE_NAME);
+      response = await cache.match(url);
+      if (!response) {
+        throw new Error("The offline asset cache is missing StreamingAssets/aa/" + filename);
+      }
+    } else {
+      response = await originalFetch(url, { cache: "no-store" });
+    }
+
+    if (!response || !response.ok) {
+      const status = response ? response.status : "no response";
+      throw new Error("Addressables could not read StreamingAssets/aa/" + filename + " (HTTP " + status + ")");
+    }
+    return response;
+  };
+
+  const settingsResponse = await loadAsset("settings.json");
+  let settings;
+  try {
+    settings = JSON.parse(await settingsResponse.text());
+  } catch (error) {
+    throw new Error("Addressables settings.json is not valid JSON: " + (error.message || error));
+  }
+
+  const catalogLocation = Array.isArray(settings.m_CatalogLocations) &&
+    settings.m_CatalogLocations.find(location =>
+      typeof location.m_InternalId === "string" && location.m_InternalId.endsWith("/catalog.bin")
+    );
+  if (settings.m_buildTarget !== "WebGL" || !catalogLocation) {
+    throw new Error("Addressables settings.json is not the expected WebGL runtime settings file.");
+  }
+
+  const hashResponse = await loadAsset("catalog.hash");
+  const hash = (await hashResponse.text()).trim();
+  if (hash !== EXPECTED_CATALOG_HASH) {
+    throw new Error("Addressables catalog.hash does not match the deployed WebGL catalog.");
+  }
+
+  const catalogResponse = await loadAsset("catalog.bin");
+  const catalog = await catalogResponse.arrayBuffer();
+  if (catalog.byteLength !== 4171048) {
+    throw new Error("Addressables catalog.bin is incomplete or unexpected (" + catalog.byteLength + " bytes).");
+  }
+
+  console.info("Addressables runtime data verified:", {
+    mode,
+    settingsUrl: new URL("settings.json", metadataBase).href,
+    catalogHash: hash,
+    catalogBytes: catalog.byteLength
+  });
+}
+
 async function prepareAssets() {
   loaderStage = "opening the game asset cache";
   const cache = await caches.open(CACHE_NAME);
   if (await cache.match(new URL("CACHE_COMPLETE", location.href).href)) {
-    loadingText.textContent = "Loading... cached assets ready";
-    return;
+    try {
+      await validateAddressablesRuntimeData("offline");
+      loadingText.textContent = "Loading... cached assets ready";
+      return;
+    } catch (error) {
+      console.warn("Existing offline cache failed Addressables validation; rebuilding it:", error);
+      await caches.delete(CACHE_NAME);
+    }
   }
 
   // A partial extraction must never be mistaken for a complete cache.
@@ -591,6 +671,7 @@ async function startGame(mode) {
       // Do not create or populate the full game cache. Unity requests bundles
       // from the CDN on demand; their exact sizes prevent an extra join buffer.
       await loadStreamingBundleSizes();
+      await validateAddressablesRuntimeData("stream");
       loadingText.textContent = "Starting game... assets will stream as needed";
     } else {
       throw new Error("Unknown asset loading mode: " + mode);
