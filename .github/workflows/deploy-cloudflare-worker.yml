@@ -241,6 +241,7 @@ jobs:
               "HKSS/StreamingAssets/aa/catalog.bin": "catalog",
               "HKSS/StreamingAssets/aa/WebGL.zip.part1": "archive-part",
               "HKSS/StreamingAssets/aa/WebGL/packed-achievementslist_assets_all_018bb38a0f240574e6794db52c4e69cf.bundle": "bundle",
+              "HKSS/StreamingAssets/aa/WebGL/packed-globalsettings_assets_all_391f1dbed10d8c946949ad74723996f8.bundle": "global-settings-bundle",
           }
           headers = {
               "User-Agent": "Mozilla/5.0",
@@ -270,7 +271,7 @@ jobs:
               elif kind == "catalog":
                   if len(body) != 4171048:
                       raise SystemExit(f"Unexpected catalog.bin size: {len(body)}")
-              elif kind in ("loader", "data", "framework", "wasm", "archive-part", "bundle") and not body:
+              elif kind in ("loader", "data", "framework", "wasm", "archive-part", "bundle", "global-settings-bundle") and not body:
                   raise SystemExit(f"The {kind} response was empty")
           print("CDN main-build asset checks passed.")
           PY
