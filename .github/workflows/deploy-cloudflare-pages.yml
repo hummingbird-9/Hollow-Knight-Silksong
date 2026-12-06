@@ -1,0 +1,51 @@
+name: Deploy Hollow Knight Silksong to Cloudflare Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Upload game assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out the game files
+        uses: actions/checkout@v4
+        with:
+          ref: fix-webgl-cache-quota
+          fetch-depth: 1
+
+      - name: Prepare the Pages output
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="dist/Hollow Knight Silksong"
+          mkdir -p "$OUT"
+          cp -a Build StreamingAssets TemplateData index.html jszip.js zip-reader.min.js ZIP-JS-LICENSE.txt "$OUT/"
+
+          cat > dist/_headers <<'HEADERS'
+          /Hollow Knight Silksong/Build/w-pt.framework.js.unityweb
+            Content-Type: application/javascript
+            Content-Encoding: gzip
+
+          /Hollow Knight Silksong/Build/w-pt.data.unityweb
+            Content-Type: application/octet-stream
+            Content-Encoding: gzip
+
+          /Hollow Knight Silksong/Build/w-pt.wasm.unityweb
+            Content-Type: application/wasm
+            Content-Encoding: gzip
+          HEADERS
+
+          echo "Files staged:"
+          find dist -type f | wc -l
+          du -sh dist
+
+      - name: Deploy to Cloudflare Pages
+        run: npx --yes wrangler@4 pages deploy dist --project-name=hollow-knight-silksong --branch=fix-webgl-cache-quota
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 0d9d4d7ac23ec7333433fccc741c91d9
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
