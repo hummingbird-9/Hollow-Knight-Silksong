@@ -117,8 +117,8 @@ jobs:
               raise SystemExit("SOURCE_CDN URL initialization is invalid")
           if "raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong" in source:
               raise SystemExit("The CDN launcher still contains a GitHub raw asset URL")
-          if "../HKSS/StreamingAssets/" not in source:
-              raise SystemExit("The clean HKSS Addressables alias was not configured")
+          if 'streamingAssetsUrl: new URL("StreamingAssets/", DEPLOYED_BASE).href,' not in source:
+              raise SystemExit("The CDN launcher does not use the same-folder Addressables path")
 
           path.write_text(source)
           print("Prepared CDN launcher using main's OPFS/cache flow and local CDN assets.")
