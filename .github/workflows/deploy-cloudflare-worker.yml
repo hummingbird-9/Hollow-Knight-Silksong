@@ -127,13 +127,16 @@ jobs:
           # Fail the deployment before upload if the generated inline launcher has a syntax error.
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           html = Path("dist/Hollow Knight Silksong/index.html").read_text()
-          scripts = re.findall(r"<script(?:\s[^>]*)?>([\s\S]*?)</script>", html)
-          if len(scripts) != 1:
-              raise SystemExit(f"Expected exactly one inline launcher script, found {len(scripts)}")
-          Path("/tmp/hkss-inline.js").write_text(scripts[0])
+          start = html.find("<script>")
+          end = html.find("</script>", start + len("<script>"))
+          if start < 0 or end < 0:
+              raise SystemExit("Could not find the inline launcher script")
+          if html.find("<script>", end + len("</script>")) >= 0:
+              raise SystemExit("Found more than one inline launcher script")
+          script = html[start + len("<script>"):end]
+          Path("/tmp/hkss-inline.js").write_text(script)
           PY
           node --check /tmp/hkss-inline.js
 
