@@ -34,6 +34,29 @@ jobs:
           set -euo pipefail
           OUT="dist/Hollow Knight Silksong"
           mkdir -p "$OUT" dist/HKSS
+
+          # Generate exact byte counts for every Addressables bundle. Stream mode
+          # uses them to set Content-Length without buffering the bundle body.
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+
+          aa = Path("StreamingAssets/aa")
+          bundle_root = aa / "WebGL"
+          sizes = {
+              p.relative_to(Path("StreamingAssets")).as_posix(): p.stat().st_size
+              for p in bundle_root.rglob("*.bundle")
+              if p.is_file()
+          }
+          if len(sizes) < 100:
+              raise SystemExit(f"Unexpectedly small Addressables bundle index: {len(sizes)}")
+          if sizes.get("aa/WebGL/packed-globalsettings_assets_all_391f1dbed10d8c946949ad74723996f8.bundle") != 1097991:
+              raise SystemExit("The expected global-settings bundle is absent or has an unexpected size")
+          index_path = aa / "streaming-bundle-sizes.json"
+          index_path.write_text(json.dumps(sizes, separators=(",", ":")))
+          print(f"Generated streaming bundle index: {len(sizes)} bundles, {index_path.stat().st_size:,} bytes")
+          PY
+
           cp -a Build StreamingAssets TemplateData index.html jszip.js "$OUT/"
           cp -a StreamingAssets dist/HKSS/StreamingAssets
 
@@ -96,6 +119,19 @@ jobs:
           path.write_text(source)
           print("Prepared CDN launcher using main's OPFS/cache flow and local CDN assets.")
           PY
+
+          # Fail the deployment before upload if the generated inline launcher has a syntax error.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          html = Path("dist/Hollow Knight Silksong/index.html").read_text()
+          scripts = re.findall(r"<script(?:\\s[^>]*)?>([\\s\\S]*?)</script>", html)
+          if len(scripts) != 1:
+              raise SystemExit(f"Expected exactly one inline launcher script, found {len(scripts)}")
+          Path("/tmp/hkss-inline.js").write_text(scripts[0])
+          PY
+          node --check /tmp/hkss-inline.js
 
           python3 - <<'PY'
           from pathlib import Path
@@ -241,6 +277,7 @@ jobs:
               "HKSS/StreamingAssets/aa/settings.json": "settings",
               "HKSS/StreamingAssets/aa/catalog.hash": "hash",
               "HKSS/StreamingAssets/aa/catalog.bin": "catalog",
+              "HKSS/StreamingAssets/aa/streaming-bundle-sizes.json": "streaming-bundle-index",
               "HKSS/StreamingAssets/aa/WebGL.zip.part1": "archive-part",
               "HKSS/StreamingAssets/aa/WebGL/packed-achievementslist_assets_all_018bb38a0f240574e6794db52c4e69cf.bundle": "bundle",
               "HKSS/StreamingAssets/aa/WebGL/packed-globalsettings_assets_all_391f1dbed10d8c946949ad74723996f8.bundle": "global-settings-bundle",
@@ -263,6 +300,9 @@ jobs:
                       raise SystemExit("CDN launcher does not point to the HKSS Addressables alias")
                   if "raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong" in html:
                       raise SystemExit("CDN launcher still depends on GitHub for game assets")
+                  for required in ('id="offline-mode-button"', 'id="stream-mode-button"', "streaming-bundle-sizes.json"):
+                      if required not in html:
+                          raise SystemExit(f"CDN launcher is missing {required}")
               elif kind == "settings":
                   data = json.loads(body)
                   if data.get("m_buildTarget") != "WebGL" or len(body) != 1015:
@@ -273,6 +313,11 @@ jobs:
               elif kind == "catalog":
                   if len(body) != 4171048:
                       raise SystemExit(f"Unexpected catalog.bin size: {len(body)}")
+              elif kind == "streaming-bundle-index":
+                  sizes = json.loads(body)
+                  expected = "aa/WebGL/packed-globalsettings_assets_all_391f1dbed10d8c946949ad74723996f8.bundle"
+                  if len(sizes) < 100 or sizes.get(expected) != 1097991:
+                      raise SystemExit("Streaming bundle index is incomplete or has an invalid global-settings size")
               elif kind in ("loader", "data", "framework", "wasm", "archive-part", "bundle", "global-settings-bundle") and not body:
                   raise SystemExit(f"The {kind} response was empty")
           print("CDN main-build asset checks passed.")
