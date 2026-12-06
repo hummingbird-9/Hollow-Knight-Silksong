@@ -57,7 +57,7 @@ jobs:
               ),
               (
                   'const SOURCE_CDN = "https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/";',
-                  'const SOURCE_CDN = new URL("../HKSS/", DEPLOYED_BASE).href;',
+                  'const SOURCE_CDN = new URL("../HKSS/", new URL("./", window.location.href)).href;',
               ),
               (
                   'dataUrl: SOURCE_CDN + buildUrl + "/w-pt.data.unityweb",',
@@ -86,6 +86,8 @@ jobs:
                   raise SystemExit(f"Expected exactly one occurrence of {old!r}, found {count}")
               source = source.replace(old, new, 1)
 
+          if "const SOURCE_CDN = new URL(\"../HKSS/\", new URL(\"./\", window.location.href)).href;" not in source:
+              raise SystemExit("SOURCE_CDN URL initialization is invalid")
           if "raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong" in source:
               raise SystemExit("The CDN launcher still contains a GitHub raw asset URL")
           if "../HKSS/StreamingAssets/" not in source:
