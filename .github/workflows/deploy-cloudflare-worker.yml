@@ -29,8 +29,13 @@ jobs:
         run: |
           set -euo pipefail
           OUT="dist/Hollow Knight Silksong"
-          mkdir -p "$OUT"
+          mkdir -p "$OUT" dist/HKSS
           cp -a Build StreamingAssets TemplateData index.html jszip.js zip-reader.min.js ZIP-JS-LICENSE.txt "$OUT/"
+
+          # Unity Addressables has path parsing issues with some special-character
+          # parent paths. Keep the visible game URL unchanged, but publish a clean
+          # ASCII-only alias for StreamingAssets and point Unity at this copy.
+          cp -a StreamingAssets dist/HKSS/StreamingAssets
 
           python3 - <<'PY'
           from pathlib import Path
