@@ -153,3 +153,48 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: 0d9d4d7ac23ec7333433fccc741c91d9
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      - name: Verify live Silksong Addressables URLs
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.error
+          import urllib.request
+
+          base = "https://cdn.humming6ird-9.workers.dev/Hollow%20Knight%20Silksong/"
+          paths = [
+              "StreamingAssets/aa/settings.json",
+              "StreamingAssets/aa/catalog.hash",
+              "StreamingAssets/aa/catalog.bin",
+              "StreamingAssets/aa/WebGL/packed-achievementslist_assets_all_018bb38a0f240574e6794db52c4e69cf.bundle",
+              "Build/w-pt.framework.js.unityweb",
+              "Build/w-pt.wasm.unityweb",
+          ]
+
+          failed = False
+          for path in paths:
+              url = base + path + "?cdn-verify=" + "\${{ github.sha }}"
+              req = urllib.request.Request(url, headers={"Range": "bytes=0-127", "Cache-Control": "no-cache"})
+              try:
+                  with urllib.request.urlopen(req, timeout=45) as response:
+                      sample = response.read(128)
+                      headers = response.headers
+                      print(
+                          f"{response.status} {path} | "
+                          f"type={headers.get('Content-Type')} | "
+                          f"length={headers.get('Content-Length')} | "
+                          f"encoding={headers.get('Content-Encoding')} | "
+                          f"sample={sample[:64]!r}"
+                      )
+                      if response.status not in (200, 206):
+                          failed = True
+              except urllib.error.HTTPError as error:
+                  print(f"HTTP {error.code} {path}")
+                  failed = True
+              except Exception as error:
+                  print(f"ERROR {path}: {error}")
+                  failed = True
+
+          if failed:
+              raise SystemExit("One or more live Silksong assets could not be retrieved from the CDN")
+          PY
