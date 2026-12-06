@@ -95,6 +95,11 @@ const KNOWN_STREAMING_ASSET_SIZES = Object.freeze({
   "aa/catalog.hash": 32,
   "aa/catalog.bin": 4171048
 });
+const KNOWN_BUILD_ASSET_SIZES = Object.freeze({
+  "w-pt.data.unityweb": 15288449,
+  "w-pt.framework.js.unityweb": 104039,
+  "w-pt.wasm.unityweb": 20192325
+});
 const EXPECTED_CATALOG_HASH = "4f32e26116ff99073cebe22c6cde636b";
 
 const originalFetch = window.fetch.bind(window);
@@ -244,9 +249,18 @@ window.fetch = async function(resource, options) {
   const streamingMarker = "/StreamingAssets/";
   const streamingIndex = requestUrl.pathname.indexOf(streamingMarker);
 
-  // Game data, the framework, and the WASM executable do not live in this
-  // asset cache. Bypass Cache API entirely for those requests.
-  if (streamingIndex === -1) return originalFetch(resource, options);
+  // Unity's three .unityweb files are served without Content-Length by the
+  // static-asset edge. Supply their exact on-disk sizes so the loader can
+  // allocate once instead of collecting chunks and copying the full file.
+  if (streamingIndex === -1) {
+    let response = await originalFetch(resource, options);
+    const filename = requestUrl.pathname.slice(requestUrl.pathname.lastIndexOf("/") + 1);
+    const expectedSize = KNOWN_BUILD_ASSET_SIZES[filename];
+    if (Number.isSafeInteger(expectedSize) && expectedSize > 0) {
+      response = addContentLengthHeader(response, expectedSize);
+    }
+    return response;
+  }
 
   const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
   const expectedAssetSize = streamingBundleSizes[assetPath] || KNOWN_STREAMING_ASSET_SIZES[assetPath];
