@@ -28,7 +28,7 @@ const CACHE_NAME = "hksilksongcache-v3";
 const DEPLOYED_BASE = new URL("./", window.location.href).href;
 const ZIP_PART_COUNT = 100;
 const ZIP_EXPECTED_BYTES = 2083139638;
-const ZIP_READER_URL = "https://unpkg.com/@zip.js/zip.js@2.7.57/index.min.js";
+const ZIP_READER_URL = new URL("zip-reader.min.js", DEPLOYED_BASE).href;
 
 const originalFetch = window.fetch.bind(window);
 
