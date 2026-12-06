@@ -190,6 +190,29 @@ window.fetch = async function(resource, options) {
         cachedKey = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
         cached = await cache.match(cachedKey);
       }
+      if (!cached && isAddressableBundle) {
+        const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
+        const alternatePaths = [];
+
+        // The ZIP can be packaged with "WebGL/" as its root instead of
+        // "aa/WebGL/". Older extractions cached those entries at this alias.
+        if (assetPath.startsWith("aa/WebGL/")) {
+          alternatePaths.push(assetPath.slice("aa/".length));
+          alternatePaths.push(assetPath.slice("aa/WebGL/".length));
+        }
+
+        // Some ZIP tooling strips the containing WebGL directory entirely.
+        if (assetPath.startsWith("aa/WebGL/")) {
+          alternatePaths.push(assetPath.split("/").pop());
+        }
+
+        for (const alternatePath of alternatePaths) {
+          cachedKey = new URL("StreamingAssets/" + alternatePath, DEPLOYED_BASE).href;
+          cached = await cache.match(cachedKey);
+          if (cached) break;
+        }
+      }
+
       if (!cached) {
         const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
         cachedKey = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
@@ -320,7 +343,16 @@ function safeAssetUrl(filename) {
   }
   // Unity requests StreamingAssets relative to this CDN root. Normalize both
   // possible ZIP layouts (aa/... and StreamingAssets/aa/...) to one URL.
-  const assetPath = normalized.replace(/^StreamingAssets\//, "");
+  let assetPath = normalized.replace(/^StreamingAssets\//, "");
+
+  // Normalize ZIPs made from inside StreamingAssets/aa: those commonly store
+  // entries as WebGL/<bundle> rather than aa/WebGL/<bundle>.
+  if (assetPath.startsWith("WebGL/")) {
+    assetPath = "aa/" + assetPath;
+  } else if (assetPath.endsWith(".bundle") && !assetPath.includes("/")) {
+    assetPath = "aa/WebGL/" + assetPath;
+  }
+
   return new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
 }
 
