@@ -80,10 +80,10 @@ jobs:
           if not content_type or "multipart/form-data" not in content_type.lower():
               raise SystemExit("Cloudflare did not return the cdn Worker as multipart source")
 
+          crlf = bytes([13, 10])
           mime = (
-              b"MIME-Version: 1.0\\r\\nContent-Type: "
-              + content_type.encode()
-              + b"\\r\\n\\r\\n"
+              b"MIME-Version: 1.0" + crlf
+              + b"Content-Type: " + content_type.encode() + crlf + crlf
               + Path("worker-response.multipart").read_bytes()
           )
           message = BytesParser(policy=policy.default).parsebytes(mime)
