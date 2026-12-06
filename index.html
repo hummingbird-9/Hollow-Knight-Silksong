@@ -218,7 +218,11 @@ window.fetch = async function(resource, options) {
         cached = await cache.match(cachedKey);
       }
 
-      if (cached && isAddressableBundle && !cached.headers.get("Content-Length")) {
+      // Some browsers strip Content-Length when a streamed Response is
+      // persisted to Cache API. Restore it lazily for every cached StreamingAssets
+      // response, not only Addressables bundles, so Unity does not buffer unknown
+      // lengths into extra temporary arrays.
+      if (cached && !cached.headers.get("Content-Length")) {
         cached = await addContentLengthForLegacyBundle(cache, cachedKey, cached);
       }
 
