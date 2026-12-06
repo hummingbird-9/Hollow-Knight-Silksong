@@ -7,7 +7,6 @@
     <title>Unity Web Player | Hollow Knight SilkSong</title>
     <link rel="shortcut icon" href="/Hollow-Knight-Silksong/TemplateData/favicon.ico">
     <link rel="stylesheet" href="/Hollow-Knight-Silksong/TemplateData/style.css">
-    <base href="https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/">
   </head>
   <body>
     <div id="loading-text" role="status" aria-live="polite" style="color: white; font-size: 18px; font-family: monospace; font-variant-numeric: tabular-nums; text-align: center; margin: 20px;">Loading... 0.0 / 2083.1 MB (0%)</div>
@@ -26,7 +25,6 @@
 const loadingText = document.querySelector("#loading-text");
 let loaderStage = "initializing";
 const CACHE_NAME = "hksilksongcache-v3";
-const SOURCE_CDN = "https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/";
 const DEPLOYED_BASE = new URL("./", window.location.href).href;
 const ZIP_PART_COUNT = 100;
 const ZIP_EXPECTED_BYTES = 2083139638;
@@ -215,7 +213,7 @@ window.fetch = async function(resource, options) {
 
       if (!cached) {
         const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
-        cachedKey = new URL("StreamingAssets/" + assetPath, SOURCE_CDN).href;
+        cachedKey = new URL("StreamingAssets/" + assetPath, DEPLOYED_BASE).href;
         cached = await cache.match(cachedKey);
       }
 
@@ -296,7 +294,7 @@ async function downloadArchiveToOPFS() {
   try {
     loaderStage = "downloading the archive to browser disk storage";
     for (let part = 1; part <= ZIP_PART_COUNT; part++) {
-      const response = await originalFetch(SOURCE_CDN + "StreamingAssets/aa/WebGL.zip.part" + part, { cache: "no-store" });
+      const response = await originalFetch(new URL("StreamingAssets/aa/WebGL.zip.part" + part, DEPLOYED_BASE).href, { cache: "no-store" });
       if (!response.ok) throw new Error("Could not download archive part " + part + " (HTTP " + response.status + ")");
 
       if (!response.body) {
@@ -484,13 +482,11 @@ async function prepareAssets() {
     }
 
     const buildUrl = "Build";
-    // Load the executable Unity loader from the same deployed origin as this
-    // page. raw.githubusercontent.com serves repository files as plain text
-    // in some contexts, which browsers may reject as executable JavaScript.
+    // Load the executable Unity loader from the same deployed origin as this page.
     const config = {
-      dataUrl: SOURCE_CDN + buildUrl + "/w-pt.data.unityweb",
-      frameworkUrl: SOURCE_CDN + buildUrl + "/w-pt.framework.js.unityweb",
-      codeUrl: SOURCE_CDN + buildUrl + "/w-pt.wasm.unityweb",
+      dataUrl: new URL(buildUrl + "/w-pt.data.unityweb", DEPLOYED_BASE).href,
+      frameworkUrl: new URL(buildUrl + "/w-pt.framework.js.unityweb", DEPLOYED_BASE).href,
+      codeUrl: new URL(buildUrl + "/w-pt.wasm.unityweb", DEPLOYED_BASE).href,
       // Stream bundles through this page's same-origin Cache API keys.
       streamingAssetsUrl: new URL("StreamingAssets", DEPLOYED_BASE).href,
       companyName: "Hummingbird Tech",
