@@ -5,13 +5,70 @@
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Unity Web Player | Hollow Knight SilkSong</title>
+    <style>
+      #start-screen {
+        position: fixed;
+        inset: 0;
+        z-index: 10000;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        padding: 24px;
+        background: #08080a;
+      }
+      #start-screen button {
+        width: min(440px, calc(100vw - 40px));
+        min-height: 76px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 16px 22px;
+        border: 1px solid #45454b;
+        border-radius: 9px;
+        background: #17171b;
+        color: #fff;
+        cursor: pointer;
+        font: 600 16px/1.3 Arial, sans-serif;
+        text-align: center;
+      }
+      #start-screen button:hover:not(:disabled) {
+        background: #242429;
+        border-color: #777780;
+      }
+      #start-screen button:focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 3px;
+      }
+      #start-screen button:disabled {
+        cursor: wait;
+        opacity: .55;
+      }
+      #start-screen button small {
+        color: #b8b8c0;
+        font: 400 12px/1.4 Arial, sans-serif;
+      }
+    </style>
     <link rel="shortcut icon" href="/Hollow-Knight-Silksong/TemplateData/favicon.ico">
     <link rel="stylesheet" href="/Hollow-Knight-Silksong/TemplateData/style.css">
     <base href="https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/">
   </head>
   <body>
-    <div id="loading-text" role="status" aria-live="polite" style="color: white; font-size: 18px; font-family: monospace; font-variant-numeric: tabular-nums; text-align: center; margin: 20px;">Loading... 0.0 / 2083.1 MB (0%)</div>
-    <div id="unity-container">
+    <div id="start-screen" role="group" aria-label="Choose how to load Hollow Knight Silksong">
+      <button id="offline-mode-button" type="button">
+        <span>Download all assets first</span>
+        <small>Offline-ready after loading · uses browser storage</small>
+      </button>
+      <button id="stream-mode-button" type="button">
+        <span>Stream assets while playing</span>
+        <small>Internet required · downloads bundles only when needed</small>
+      </button>
+    </div>
+    <div id="loading-text" role="status" aria-live="polite" style="display: none; color: white; font-size: 18px; font-family: monospace; font-variant-numeric: tabular-nums; text-align: center; margin: 20px;">Loading... 0.0 / 2083.1 MB (0%)</div>
+    <div id="unity-container" style="display: none;">
       <canvas id="unity-canvas" width="960" height="600" tabindex="-1"></canvas>
       <div id="unity-loading-bar">
         <div id="unity-logo"></div>
@@ -31,6 +88,8 @@ const DEPLOYED_BASE = new URL("./", window.location.href).href;
 const ZIP_PART_COUNT = 100;
 const ZIP_EXPECTED_BYTES = 2083139638;
 const ZIP_READER_URL = "https://unpkg.com/@zip.js/zip.js@2.7.57/index.min.js";
+let selectedAssetMode = null;
+let streamingBundleSizes = Object.create(null);
 
 const originalFetch = window.fetch.bind(window);
 
@@ -52,6 +111,19 @@ function releaseAddressableBundleSlot() {
   const next = addressableBundleWaiters.shift();
   if (next) next();
   else activeAddressableBundles = Math.max(0, activeAddressableBundles - 1);
+}
+
+function addContentLengthHeader(response, size) {
+  if (!response || !response.body || response.headers.get("Content-Length")) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("Content-Length", String(size));
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
 }
 
 function holdAddressableBundleSlot(response) {
@@ -178,6 +250,20 @@ window.fetch = async function(resource, options) {
   }
 
   try {
+    if (selectedAssetMode === "stream") {
+      let response = await originalFetch(resource, options);
+      if (bundleSlotHeld) {
+        const assetPath = requestUrl.pathname.slice(streamingIndex + streamingMarker.length);
+        const expectedSize = streamingBundleSizes[assetPath];
+        if (Number.isSafeInteger(expectedSize) && expectedSize > 0) {
+          response = addContentLengthHeader(response, expectedSize);
+        }
+        response = holdAddressableBundleSlot(response);
+        bundleSlotHeld = false;
+      }
+      return response;
+    }
+
     try {
       const cache = await caches.open(CACHE_NAME);
       let cachedKey = requestUrl.href;
@@ -433,6 +519,26 @@ async function extractArchiveToCache(archiveHandle) {
   }
 }
 
+async function loadStreamingBundleSizes() {
+  loaderStage = "loading the streaming bundle index";
+  loadingText.textContent = "Preparing on-demand asset streaming...";
+  const url = SOURCE_CDN + "StreamingAssets/aa/streaming-bundle-sizes.json";
+  const response = await originalFetch(url, { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error("Could not load the streaming bundle index (HTTP " + response.status + ")");
+  }
+  const sizes = await response.json();
+  const entries = Object.entries(sizes);
+  if (entries.length < 1 || entries.some(([path, size]) =>
+    !path.startsWith("aa/WebGL/") || !path.endsWith(".bundle") ||
+    !Number.isSafeInteger(size) || size <= 0
+  )) {
+    throw new Error("The streaming bundle index is invalid or incomplete.");
+  }
+  streamingBundleSizes = sizes;
+  console.info("Silksong streaming mode ready:", entries.length, "bundle sizes loaded.");
+}
+
 async function prepareAssets() {
   loaderStage = "opening the game asset cache";
   const cache = await caches.open(CACHE_NAME);
@@ -460,12 +566,35 @@ async function prepareAssets() {
   }
 }
 
-(async () => {
+async function startGame(mode) {
+  if (selectedAssetMode) return;
+  selectedAssetMode = mode;
+
+  const startScreen = document.querySelector("#start-screen");
+  const loadingText = document.querySelector("#loading-text");
+  const unityContainer = document.querySelector("#unity-container");
+  const offlineButton = document.querySelector("#offline-mode-button");
+  const streamButton = document.querySelector("#stream-mode-button");
+  offlineButton.disabled = true;
+  streamButton.disabled = true;
+  startScreen.style.display = "none";
+  loadingText.style.display = "block";
+  unityContainer.style.display = "block";
+
   try {
-    // Asset caches are disposable; clear the old version first to make room
-    // for the temporary archive and the new extracted cache. Saves are separate.
-    await cleanupOldCaches();
-    await prepareAssets();
+    if (mode === "offline") {
+      // This is the existing full-download path: once complete, all
+      // StreamingAssets bundles are available from local Cache API storage.
+      await cleanupOldCaches();
+      await prepareAssets();
+    } else if (mode === "stream") {
+      // Do not create or populate the full game cache. Unity requests bundles
+      // from the CDN on demand; their exact sizes prevent an extra join buffer.
+      await loadStreamingBundleSizes();
+      loadingText.textContent = "Starting game... assets will stream as needed";
+    } else {
+      throw new Error("Unknown asset loading mode: " + mode);
+    }
 
     loaderStage = "initializing the Unity WebGL player";
     const canvas = document.querySelector("#unity-canvas");
@@ -562,7 +691,10 @@ async function prepareAssets() {
         "ERROR while " + loaderStage + " (" + errorName + "): " + (error.message || error);
     }
   }
-})();
+}
+
+document.querySelector("#offline-mode-button").addEventListener("click", () => startGame("offline"));
+document.querySelector("#stream-mode-button").addEventListener("click", () => startGame("stream"));
 </script>
   </body>
 </html>
