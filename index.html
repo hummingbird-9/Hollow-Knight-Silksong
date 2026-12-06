@@ -27,6 +27,99 @@ const loadingText = document.querySelector("#loading-text");
 let loaderStage = "initializing";
 const DEPLOYED_BASE = new URL("./", window.location.href).href;
 
+// One-time full storage reset for this game deployment. This intentionally
+// removes local game data, including saves, so the build starts fresh.
+const STORAGE_RESET_VERSION = "silksong-full-storage-reset-2026-12-06-v1";
+
+function deleteIndexedDatabase(name) {
+  return new Promise(resolve => {
+    if (!name || !window.indexedDB) return resolve(false);
+    let request;
+    try {
+      request = window.indexedDB.deleteDatabase(name);
+    } catch (error) {
+      console.warn("Could not delete IndexedDB database:", name, error);
+      return resolve(false);
+    }
+    let finished = false;
+    const finish = deleted => {
+      if (finished) return;
+      finished = true;
+      resolve(deleted);
+    };
+    request.onsuccess = () => finish(true);
+    request.onerror = () => finish(false);
+    request.onblocked = () => {
+      console.warn("IndexedDB deletion is blocked by another open tab:", name);
+      finish(false);
+    };
+  });
+}
+
+async function clearAllGameStorageOnce() {
+  try {
+    if (window.localStorage.getItem("silksong-storage-reset-version") === STORAGE_RESET_VERSION) return;
+  } catch (_) {}
+
+  loadingText.textContent = "Clearing old game data...";
+  console.info("Silksong: clearing old browser storage for a fresh first launch.");
+
+  // Stop origin-level workers before deleting their caches.
+  try {
+    if (navigator.serviceWorker) {
+      const registrations = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(registrations.map(registration => registration.unregister()));
+    }
+  } catch (error) {
+    console.warn("Could not unregister every service worker:", error);
+  }
+
+  // Unity WebGL uses CacheStorage for downloaded Build data (UnityCache_*).
+  try {
+    if (window.caches) {
+      const cacheNames = await window.caches.keys();
+      await Promise.all(cacheNames.map(name => window.caches.delete(name)));
+    }
+  } catch (error) {
+    console.warn("Could not clear CacheStorage:", error);
+  }
+
+  // This removes UnityCache metadata and the Emscripten persistent filesystem.
+  try {
+    if (window.indexedDB) {
+      const databases = typeof window.indexedDB.databases === "function"
+        ? await window.indexedDB.databases()
+        : ["UnityCache", "FILE_DATA", "IDBFS"].map(name => ({ name }));
+      await Promise.all(databases.map(database => deleteIndexedDatabase(database.name)));
+    }
+  } catch (error) {
+    console.warn("Could not clear IndexedDB:", error);
+  }
+
+  // Clear OPFS-backed persistent files when the browser supports it.
+  try {
+    if (navigator.storage && typeof navigator.storage.getDirectory === "function") {
+      const root = await navigator.storage.getDirectory();
+      for await (const [name] of root.entries()) {
+        await root.removeEntry(name, { recursive: true });
+      }
+    }
+  } catch (error) {
+    console.warn("Could not clear the origin private file system:", error);
+  }
+
+  // This CDN origin is used for game content; local browser data is disposable.
+  try { window.localStorage.clear(); } catch (_) {}
+  try { window.sessionStorage.clear(); } catch (_) {}
+  try {
+    window.localStorage.setItem("silksong-storage-reset-version", STORAGE_RESET_VERSION);
+  } catch (error) {
+    console.warn("Could not store the one-time reset marker:", error);
+  }
+
+  console.info("Silksong: one-time browser storage reset finished.");
+}
+
 // The full Addressables catalog and all individual bundles are deployed in
 // StreamingAssets/aa. Let Unity stream them directly from this same-origin CDN.
 async function prepareAssets() {
@@ -38,6 +131,7 @@ async function prepareAssets() {
 (async () => {
   try {
     // Addressables content is served directly from the local CDN.
+    await clearAllGameStorageOnce();
     await prepareAssets();
 
     loaderStage = "initializing the Unity WebGL player";
@@ -73,7 +167,7 @@ async function prepareAssets() {
 
     loadingBar.style.display = "block";
     const script = document.createElement("script");
-    script.src = new URL("Build/w-pt.loader.js?v=addr-cache-route-1", DEPLOYED_BASE).href;
+    script.src = new URL("Build/w-pt.loader.js?v=storage-reset-v1", DEPLOYED_BASE).href;
     script.onload = () => {
       createUnityInstance(canvas, config, progress => {
         progressBarFull.style.width = (progress * 100) + "%";
