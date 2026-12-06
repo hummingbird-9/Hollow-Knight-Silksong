@@ -2,6 +2,12 @@ name: Deploy Hollow Knight Silksong into the CDN Worker
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix-webgl-cache-quota
+    paths:
+      - index.html
+      - .github/workflows/deploy-cloudflare-worker.yml
 
 permissions:
   contents: read
