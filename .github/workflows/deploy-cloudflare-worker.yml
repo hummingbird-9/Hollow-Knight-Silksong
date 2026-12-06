@@ -1,0 +1,278 @@
+name: Deploy main Silksong build to the CDN
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - cdn-main-optimized
+    paths:
+      - index.html
+      - Build/**
+      - StreamingAssets/**
+      - TemplateData/**
+      - jszip.js
+      - zip-reader.min.js
+      - ZIP-JS-LICENSE.txt
+      - .github/workflows/deploy-cloudflare-worker.yml
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Publish main build to the existing CDN Worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out the optimized main build
+        uses: actions/checkout@v4
+        with:
+          ref: cdn-main-optimized
+          fetch-depth: 1
+
+      - name: Prepare CDN assets from main
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="dist/Hollow Knight Silksong"
+          mkdir -p "$OUT" dist/HKSS
+          cp -a Build StreamingAssets TemplateData index.html jszip.js zip-reader.min.js ZIP-JS-LICENSE.txt "$OUT/"
+          cp -a StreamingAssets dist/HKSS/StreamingAssets
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("dist/Hollow Knight Silksong/index.html")
+          source = path.read_text()
+          replacements = [
+              (
+                  '<base href="https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/">',
+                  '<base href="./">',
+              ),
+              (
+                  'href="/Hollow-Knight-Silksong/TemplateData/favicon.ico"',
+                  'href="TemplateData/favicon.ico"',
+              ),
+              (
+                  'href="/Hollow-Knight-Silksong/TemplateData/style.css"',
+                  'href="TemplateData/style.css"',
+              ),
+              (
+                  'const SOURCE_CDN = "https://raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong/main/";',
+                  'const SOURCE_CDN = new URL("../HKSS/", DEPLOYED_BASE).href;',
+              ),
+              (
+                  'dataUrl: SOURCE_CDN + buildUrl + "/w-pt.data.unityweb",',
+                  'dataUrl: new URL(buildUrl + "/w-pt.data.unityweb", DEPLOYED_BASE).href,',
+              ),
+              (
+                  'frameworkUrl: SOURCE_CDN + buildUrl + "/w-pt.framework.js.unityweb",',
+                  'frameworkUrl: new URL(buildUrl + "/w-pt.framework.js.unityweb", DEPLOYED_BASE).href,',
+              ),
+              (
+                  'codeUrl: SOURCE_CDN + buildUrl + "/w-pt.wasm.unityweb",',
+                  'codeUrl: new URL(buildUrl + "/w-pt.wasm.unityweb", DEPLOYED_BASE).href,',
+              ),
+              (
+                  'streamingAssetsUrl: new URL("StreamingAssets", DEPLOYED_BASE).href,',
+                  'streamingAssetsUrl: new URL("../HKSS/StreamingAssets/", DEPLOYED_BASE).href,',
+              ),
+              (
+                  'Build/w-pt.loader.js?v=addr-cache-route-1',
+                  'Build/w-pt.loader.js?v=cdn-main-opfs-v1',
+              ),
+          ]
+          for old, new in replacements:
+              count = source.count(old)
+              if count != 1:
+                  raise SystemExit(f"Expected exactly one occurrence of {old!r}, found {count}")
+              source = source.replace(old, new, 1)
+
+          if "raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong" in source:
+              raise SystemExit("The CDN launcher still contains a GitHub raw asset URL")
+          if "../HKSS/StreamingAssets/" not in source:
+              raise SystemExit("The clean HKSS Addressables alias was not configured")
+
+          path.write_text(source)
+          print("Prepared CDN launcher using main's OPFS/cache flow and local CDN assets.")
+          PY
+
+          python3 - <<'PY'
+          from pathlib import Path
+          files = [p for p in Path("dist").rglob("*") if p.is_file()]
+          oversized = [(str(p), p.stat().st_size) for p in files if p.stat().st_size > 25 * 1024 * 1024]
+          total = sum(p.stat().st_size for p in files)
+          print(f"Files: {len(files)}")
+          print(f"Total bytes: {total:,}")
+          if oversized:
+              for name, size in oversized:
+                  print(f"OVER 25 MiB: {name} ({size:,} bytes)")
+              raise SystemExit("A static asset exceeds Cloudflare's 25 MiB per-file limit")
+          PY
+
+          cat > dist/_headers <<'HEADERS'
+          /Hollow%20Knight%20Silksong/Build/w-pt.loader.js
+            Content-Type: application/javascript
+            Cache-Control: public, max-age=0, must-revalidate
+
+          /Hollow%20Knight%20Silksong/Build/w-pt.framework.js.unityweb
+            Content-Type: application/javascript
+            Content-Encoding: gzip
+            Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+          /Hollow%20Knight%20Silksong/Build/w-pt.data.unityweb
+            Content-Type: application/octet-stream
+            Content-Encoding: gzip
+            Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+          /Hollow%20Knight%20Silksong/Build/w-pt.wasm.unityweb
+            Content-Type: application/wasm
+            Content-Encoding: gzip
+            Cache-Control: public, max-age=0, must-revalidate, no-transform
+
+          /Hollow%20Knight%20Silksong/index.html
+            Cache-Control: public, max-age=0, must-revalidate
+          HEADERS
+
+      - name: Download the current CDN Worker source
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 0d9d4d7ac23ec7333433fccc741c91d9
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error \
+            -D worker-response.headers \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/cdn" \
+            -o worker-response.multipart
+
+          python3 - <<'PY'
+          from pathlib import Path
+          from email import policy
+          from email.parser import BytesParser
+
+          raw_headers = Path("worker-response.headers").read_text(errors="replace")
+          content_type = next(
+              (line.split(":", 1)[1].strip() for line in raw_headers.splitlines()
+               if line.lower().startswith("content-type:")),
+              None
+          )
+          if not content_type or "multipart/form-data" not in content_type.lower():
+              raise SystemExit("Cloudflare did not return the cdn Worker as multipart source")
+
+          crlf = bytes([13, 10])
+          mime = (
+              b"MIME-Version: 1.0" + crlf
+              + b"Content-Type: " + content_type.encode() + crlf + crlf
+              + Path("worker-response.multipart").read_bytes()
+          )
+          message = BytesParser(policy=policy.default).parsebytes(mime)
+          for part in message.iter_parts():
+              if part.get_param("name", header="content-disposition") == "worker.js":
+                  source = part.get_payload(decode=True)
+                  if not source:
+                      raise SystemExit("The cdn Worker source was empty")
+                  Path("worker.js").write_bytes(source)
+                  print(f"Retrieved existing cdn Worker source ({len(source):,} bytes)")
+                  break
+          else:
+              raise SystemExit("Could not find worker.js in the cdn Worker download")
+          PY
+
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("worker.js")
+          source = path.read_text()
+          needle = '    if (decodedSegments[0] === DISABLED_TOP_LEVEL) {'
+          guard = '''    if (decodedSegments[0] === "Hollow Knight Silksong") {
+                return new Response("Not found", {
+                  status: 404,
+                  headers: corsHeaders(new Headers({ "Cache-Control": "public, max-age=300" }))
+                });
+              }
+          '''
+          if source.count(needle) != 1:
+              raise SystemExit("Could not safely locate the CDN path-routing insertion point")
+          if 'decodedSegments[0] === "Hollow Knight Silksong"' not in source:
+              source = source.replace(needle, guard + needle, 1)
+          path.write_text(source)
+          print("Preserved the local-only 404 guard for missing Silksong assets.")
+          PY
+
+      - name: Configure the existing CDN Worker
+        shell: bash
+        run: |
+          cat > wrangler.toml <<'TOML'
+          name = "cdn"
+          main = "worker.js"
+          compatibility_date = "2026-11-26"
+          workers_dev = true
+
+          [[kv_namespaces]]
+          binding = "AC3_LOCAL"
+          id = "5a28c4de3eed426bb23302f7f586e97f"
+
+          [assets]
+          directory = "./dist"
+          TOML
+
+      - name: Deploy main assets to the existing CDN Worker
+        run: npx --yes wrangler@4 deploy --config wrangler.toml
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 0d9d4d7ac23ec7333433fccc741c91d9
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      - name: Verify the CDN deployment
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import urllib.request
+
+          base = "https://cdn.humming6ird-9.workers.dev/"
+          game = base + "Hollow%20Knight%20Silksong/"
+          checks = {
+              "Hollow%20Knight%20Silksong/": "index",
+              "Hollow%20Knight%20Silksong/Build/w-pt.loader.js": "loader",
+              "Hollow%20Knight%20Silksong/Build/w-pt.data.unityweb": "data",
+              "Hollow%20Knight%20Silksong/Build/w-pt.framework.js.unityweb": "framework",
+              "Hollow%20Knight%20Silksong/Build/w-pt.wasm.unityweb": "wasm",
+              "HKSS/StreamingAssets/aa/settings.json": "settings",
+              "HKSS/StreamingAssets/aa/catalog.hash": "hash",
+              "HKSS/StreamingAssets/aa/catalog.bin": "catalog",
+              "HKSS/StreamingAssets/aa/WebGL.zip.part1": "archive-part",
+              "HKSS/StreamingAssets/aa/WebGL/packed-achievementslist_assets_all_018bb38a0f240574e6794db52c4e69cf.bundle": "bundle",
+          }
+          headers = {
+              "User-Agent": "Mozilla/5.0",
+              "Accept": "*/*",
+              "Referer": game,
+              "Origin": base.rstrip("/"),
+              "Cache-Control": "no-cache",
+          }
+          for path, kind in checks.items():
+              req = urllib.request.Request(base + path, headers=headers)
+              with urllib.request.urlopen(req, timeout=90) as response:
+                  body = response.read()
+                  print(f"{response.status} {kind}: bytes={len(body)} type={response.headers.get('Content-Type')}")
+              if kind == "index":
+                  html = body.decode("utf-8", errors="replace")
+                  if "../HKSS/StreamingAssets/" not in html:
+                      raise SystemExit("CDN launcher does not point to the HKSS Addressables alias")
+                  if "raw.githubusercontent.com/hummingbird-9/Hollow-Knight-Silksong" in html:
+                      raise SystemExit("CDN launcher still depends on GitHub for game assets")
+              elif kind == "settings":
+                  data = json.loads(body)
+                  if data.get("m_buildTarget") != "WebGL" or len(body) != 1015:
+                      raise SystemExit("HKSS settings.json is not the expected main WebGL file")
+              elif kind == "hash":
+                  if body.decode("ascii").strip() != "4f32e26116ff99073cebe22c6cde636b":
+                      raise SystemExit("HKSS catalog.hash does not match the known main catalog")
+              elif kind == "catalog":
+                  if len(body) != 4171048:
+                      raise SystemExit(f"Unexpected catalog.bin size: {len(body)}")
+              elif kind in ("loader", "data", "framework", "wasm", "archive-part", "bundle") and not body:
+                  raise SystemExit(f"The {kind} response was empty")
+          print("CDN main-build asset checks passed.")
+          PY
