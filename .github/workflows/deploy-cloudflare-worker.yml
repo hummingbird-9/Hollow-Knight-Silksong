@@ -46,15 +46,15 @@ jobs:
           PY
 
           cat > dist/_headers <<'HEADERS'
-          /Hollow Knight Silksong/Build/w-pt.framework.js.unityweb
+          /Hollow%20Knight%20Silksong/Build/w-pt.framework.js.unityweb
             Content-Type: application/javascript
             Content-Encoding: gzip
 
-          /Hollow Knight Silksong/Build/w-pt.data.unityweb
+          /Hollow%20Knight%20Silksong/Build/w-pt.data.unityweb
             Content-Type: application/octet-stream
             Content-Encoding: gzip
 
-          /Hollow Knight Silksong/Build/w-pt.wasm.unityweb
+          /Hollow%20Knight%20Silksong/Build/w-pt.wasm.unityweb
             Content-Type: application/wasm
             Content-Encoding: gzip
           HEADERS
