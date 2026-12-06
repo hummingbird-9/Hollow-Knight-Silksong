@@ -37,9 +37,7 @@ async function prepareAssets() {
 
 (async () => {
   try {
-    // Asset caches are disposable; clear the old version first to make room
-    // for the temporary archive and the new extracted cache. Saves are separate.
-    await cleanupOldCaches();
+    // Addressables content is served directly from the local CDN.
     await prepareAssets();
 
     loaderStage = "initializing the Unity WebGL player";
@@ -64,7 +62,7 @@ async function prepareAssets() {
       dataUrl: new URL(buildUrl + "/w-pt.data.unityweb", DEPLOYED_BASE).href,
       frameworkUrl: new URL(buildUrl + "/w-pt.framework.js.unityweb", DEPLOYED_BASE).href,
       codeUrl: new URL(buildUrl + "/w-pt.wasm.unityweb", DEPLOYED_BASE).href,
-      // Stream bundles through this page's same-origin Cache API keys.
+      // Stream Addressables bundles directly from the same-origin CDN.
       streamingAssetsUrl: new URL("StreamingAssets/", DEPLOYED_BASE).href,
       companyName: "Hummingbird Tech",
       productName: "Hollow Knight SilkSong",
