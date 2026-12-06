@@ -334,6 +334,12 @@ jobs:
                   expected = "aa/WebGL/packed-globalsettings_assets_all_391f1dbed10d8c946949ad74723996f8.bundle"
                   if len(sizes) < 100 or sizes.get(expected) != 1097991:
                       raise SystemExit("Streaming bundle index is incomplete or has an invalid global-settings size")
+              elif kind == "data" and len(body) != 15288449:
+                  raise SystemExit(f"Unity data file size changed; update the launcher size map ({len(body)} bytes)")
+              elif kind == "framework" and len(body) != 104039:
+                  raise SystemExit(f"Unity framework file size changed; update the launcher size map ({len(body)} bytes)")
+              elif kind == "wasm" and len(body) != 20192325:
+                  raise SystemExit(f"Unity WASM file size changed; update the launcher size map ({len(body)} bytes)")
               elif kind in ("loader", "data", "framework", "wasm", "archive-part", "bundle", "global-settings-bundle") and not body:
                   raise SystemExit(f"The {kind} response was empty")
           for primary, alias in (("settings", "settings-alias"), ("hash", "hash-alias"), ("catalog", "catalog-alias")):
