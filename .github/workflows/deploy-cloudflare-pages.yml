@@ -67,18 +67,22 @@ jobs:
             -o worker-response.multipart
 
           python3 - <<'PY'
-          import re
           from pathlib import Path
           from email import policy
           from email.parser import BytesParser
 
           raw_headers = Path("worker-response.headers").read_text(errors="replace")
-          match = re.search(r"(?im)^content-type:\\s*(multipart/form-data;[^\\r\\n]+)", raw_headers)
-          if not match:
+          content_type = next(
+              (line.split(":", 1)[1].strip() for line in raw_headers.splitlines()
+               if line.lower().startswith("content-type:")),
+              None
+          )
+          if not content_type or "multipart/form-data" not in content_type.lower():
               raise SystemExit("Cloudflare did not return the cdn Worker as multipart source")
+
           mime = (
               b"MIME-Version: 1.0\\r\\nContent-Type: "
-              + match.group(1).encode()
+              + content_type.encode()
               + b"\\r\\n\\r\\n"
               + Path("worker-response.multipart").read_bytes()
           )
@@ -95,9 +99,9 @@ jobs:
               raise SystemExit("Could not find worker.js in the cdn Worker download")
           PY
 
-          # Static asset hits are served by the Worker asset manifest before the
-          # script runs. If a Silksong path is missing, return 404 instead of
-          # allowing the old generic Pages/GitHub fallback to handle it.
+          # The asset manifest serves matching Silksong files directly before
+          # the Worker script runs. Missing paths return 404 locally rather
+          # than using the old Pages/GitHub fallback.
           python3 - <<'PY'
           from pathlib import Path
           path = Path("worker.js")
