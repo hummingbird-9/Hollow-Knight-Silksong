@@ -159,52 +159,52 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: 0d9d4d7ac23ec7333433fccc741c91d9
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
-      - name: Diagnose live Silksong CDN responses
+      - name: Verify live Silksong Addressables clean-path deployment
         shell: bash
         run: |
           python3 - <<'PY'
-          import urllib.error
+          import json
           import urllib.request
 
-          base = "https://cdn.humming6ird-9.workers.dev/Hollow%20Knight%20Silksong/"
-          paths = [
-              ("", "GET"),
-              ("StreamingAssets/aa/settings.json", "GET"),
-              ("StreamingAssets/aa/catalog.hash", "GET"),
-              ("StreamingAssets/aa/catalog.bin", "HEAD"),
-              ("StreamingAssets/aa/WebGL/packed-achievementslist_assets_all_018bb38a0f240574e6794db52c4e69cf.bundle", "HEAD"),
-              ("Build/w-pt.framework.js.unityweb", "HEAD"),
-              ("Build/w-pt.wasm.unityweb", "HEAD"),
-          ]
+          base = "https://cdn.humming6ird-9.workers.dev/"
+          game = base + "Hollow%20Knight%20Silksong/"
+          checks = {
+              "Hollow%20Knight%20Silksong/": "index",
+              "HKSS/StreamingAssets/aa/settings.json": "settings",
+              "HKSS/StreamingAssets/aa/catalog.hash": "hash",
+              "HKSS/StreamingAssets/aa/catalog.bin": "catalog",
+              "HKSS/StreamingAssets/aa/WebGL/packed-achievementslist_assets_all_018bb38a0f240574e6794db52c4e69cf.bundle": "bundle",
+          }
           headers = {
               "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36",
               "Accept": "*/*",
-              "Referer": base,
+              "Referer": game,
               "Origin": "https://cdn.humming6ird-9.workers.dev",
               "Cache-Control": "no-cache",
           }
-          for path, method in paths:
+          for path, kind in checks.items():
               url = base + path
-              req = urllib.request.Request(url, method=method, headers=headers)
-              try:
-                  with urllib.request.urlopen(req, timeout=45) as response:
-                      sample = response.read(512) if method == "GET" else b""
-                      h = response.headers
-                      print(
-                          f"{response.status} {method} {path or '/'} | "
-                          f"type={h.get('Content-Type')} | length={h.get('Content-Length')} | "
-                          f"encoding={h.get('Content-Encoding')} | server={h.get('Server')} | "
-                          f"cf-ray={h.get('CF-Ray')} | sample={sample[:160]!r}"
-                      )
-              except urllib.error.HTTPError as error:
-                  body = error.read(1000)
-                  h = error.headers
-                  print(
-                      f"HTTP {error.code} {method} {path or '/'} | "
-                      f"server={h.get('Server')} | cf-ray={h.get('CF-Ray')} | "
-                      f"cf-mitigated={h.get('cf-mitigated')} | "
-                      f"type={h.get('Content-Type')} | body={body[:800]!r}"
-                  )
-              except Exception as error:
-                  print(f"ERROR {method} {path or '/'}: {error}")
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=60) as response:
+                  body = response.read()
+                  print(f"{response.status} {kind}: {url} | bytes={len(body)} | type={response.headers.get('Content-Type')}")
+              if kind == "index":
+                  html = body.decode("utf-8", errors="replace")
+                  if '../HKSS/StreamingAssets/' not in html:
+                      raise SystemExit("Live game page does not point to the clean HKSS Addressables path")
+              elif kind == "settings":
+                  data = json.loads(body)
+                  if data.get("m_buildTarget") != "WebGL":
+                      raise SystemExit("Clean-path settings.json is not the WebGL Addressables settings file")
+                  if len(body) != 1015:
+                      raise SystemExit(f"Unexpected settings.json size: {len(body)}")
+              elif kind == "hash":
+                  if body.decode("ascii").strip() != "4f32e26116ff99073cebe22c6cde636b":
+                      raise SystemExit("Clean-path catalog.hash does not match the deployed catalog")
+              elif kind == "catalog":
+                  if len(body) != 4171048:
+                      raise SystemExit(f"Clean-path catalog.bin is incomplete: {len(body)} bytes")
+              elif kind == "bundle" and not body:
+                  raise SystemExit("Clean-path Addressables bundle is empty")
+          print("All clean-path Addressables checks passed.")
           PY
