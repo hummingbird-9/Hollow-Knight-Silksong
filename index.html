@@ -63,7 +63,7 @@ async function prepareAssets() {
       frameworkUrl: new URL(buildUrl + "/w-pt.framework.js.unityweb", DEPLOYED_BASE).href,
       codeUrl: new URL(buildUrl + "/w-pt.wasm.unityweb", DEPLOYED_BASE).href,
       // Stream Addressables bundles directly from the same-origin CDN.
-      streamingAssetsUrl: new URL("StreamingAssets/", DEPLOYED_BASE).href,
+      streamingAssetsUrl: "StreamingAssets",
       companyName: "Hummingbird Tech",
       productName: "Hollow Knight SilkSong",
       productVersion: "1.0",
